@@ -75,7 +75,10 @@ You'll need a Mac with **Xcode 16** or later (free from the App Store; open it o
 -  They're hidden in every view, including "Current room"; "Show them" brings them back as outlines.
 
 15. Furniture: tabs, search, pictures, fit
--  Tabs start with what the planned use needs (a home office starts with Desks), with a search box. Every piece has a picture (drawn from its 3D model, or a real photo if `<id>.jpg` is added to Resources/Furniture), a 3D view to turn around, and a link to the real product. Only pieces that fit in the room are shown; the fit filter is now "Where should it fit?" with plain explanations.
+-  Tabs start with what the planned use needs (a home office starts with Desks), with a search box. Every piece has a picture (drawn from its 3D model, or a real photo if `<id>.jpg` is added to Resources/Furniture), a 3D view to turn around, and a link to the real product. Only pieces that fit in the room are shown. The fit filter (and the dashed freed-up areas on the plan) was removed: testers found it confusing.
 
 16. Furniture already in the room couldn't be moved, and looked like boxes
 -  Kept things can be dragged in the floor plan and 3D (saved in Proposed layout; "Put it back" undoes it). In 3D they're drawn as a bed, desk, chair, shelf and so on.
+
+17. In 3D, turning the room left the wrong walls in the way
+-  The walls between you and the room are always cut low and the far walls stand full height; they swap as you turn the room.

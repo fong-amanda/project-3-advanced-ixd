@@ -1,8 +1,9 @@
 import RealityKit
 import SwiftUI
 
-/// The room in 3D, as a dollhouse: the floor from the room's outline, walls (the back and left
-/// walls full height, the others cut low so you can see in), doors and windows, and every thing
+/// The room in 3D, as a dollhouse: the floor from the room's outline, walls (the far walls full
+/// height, the ones between you and the room cut low so you can see in; they swap as you turn the
+/// room), doors and windows, and every thing
 /// as a block of its real size. Tap a thing to select it.
 ///
 /// Gestures, so moving furniture and moving the camera never fight:
@@ -77,7 +78,8 @@ struct RoomModelView: View {
         // Read so the scene is rebuilt with real models once they've loaded.
         let _ = ModelCache.shared.revision
         let scene = RoomScene(shape: room.shape, height: Double(room.heightCm), entries: drawn,
-                              showGhosts: showGhosts, selectedId: selectedId, highlightId: highlightId, viewSize: viewSize)
+                              showGhosts: showGhosts, selectedId: selectedId, highlightId: highlightId, viewSize: viewSize,
+                              orbit: orbit)
         RealityView { content in
             content.camera = .virtual
             content.add(scene.build())
@@ -333,6 +335,8 @@ private struct RoomScene {
     let selectedId: UUID?
     var highlightId: UUID? = nil
     var viewSize: CGSize = .zero
+    /// Where the camera is: walls between it and the room are cut low, the far walls stand full height.
+    var orbit = RoomModelView.Orbit()
 
     private static let wallThickness: Float = 0.08
     private static let lipHeight: Float = 0.06
@@ -422,11 +426,20 @@ private struct RoomScene {
         return ModelEntity(mesh: mesh, materials: [material(.roomFloor, roughness: 0.75)])
     }
 
+    /// True when a wall is on the far side of the room from the camera (its inside faces the
+    /// camera), so it can stand full height without hiding anything. Walls on the near side are cut
+    /// low. Updates as the room is turned.
+    private func facesCamera(_ e: RoomShape.Edge) -> Bool {
+        let n = shape.inwardNormal(e)
+        let toCamera = (x: Double(sin(orbit.yaw)), z: Double(cos(orbit.yaw)))
+        return n.x * toCamera.x + n.z * toCamera.z > 0.05
+    }
+
     @MainActor
     private func wall(_ e: RoomShape.Edge) -> ModelEntity {
         let n = shape.inwardNormal(e)
-        // Cutaway: walls you'd see through from the default camera (front-right) stay low.
-        let full = n.z > 0.5 || n.x > 0.5
+        // Cutaway: walls between the camera and the room stay low, whichever way it's turned.
+        let full = facesCamera(e)
         let h = full ? Float(height / 100) : Self.lipHeight
         let len = Float(e.length / 100) + Self.wallThickness
         let wall = ModelEntity(mesh: .generateBox(size: [len, h, Self.wallThickness]), materials: [material(.roomWall, roughness: 0.95)])
@@ -441,7 +454,7 @@ private struct RoomScene {
     private func opening(_ o: RoomShape.Opening) -> ModelEntity? {
         guard let p = shape.placement(of: o) else { return nil }
         let n = shape.inwardNormal(p.edge)
-        guard n.z > 0.5 || n.x > 0.5 else { return nil }
+        guard facesCamera(p.edge) else { return nil }
         let w = Float(p.width / 100)
         let isWindow = o.kind == .window
         let size: SIMD3<Float> = isWindow ? [w, 1.2, 0.02] : [w, 2.05, 0.03]

@@ -18,9 +18,6 @@ struct RoomPlanView: View {
     /// The furniture tab; nil = the first one (furniture for the room's planned use).
     @State private var category: CatalogPiece.Category?
     @State private var search = ""
-    @State private var fitMode: FitMode = .any
-    @State private var customSpace = FitSpace(w: 120, d: 200, h: 250)
-    @State private var showFit = false
     /// Bumped to scroll back up to the room after placing something.
     @State private var scrollRequest = 0
     @State private var detailPiece: CatalogPiece?
@@ -48,7 +45,6 @@ struct RoomPlanView: View {
 
     enum PlanViewMode: Hashable { case floorPlan, model }
 
-    enum FitMode: Hashable { case any, zone(Int), custom }
 
     init(room: Room) {
         self.room = room
@@ -69,7 +65,6 @@ struct RoomPlanView: View {
     }
     private var canEditDesign: Bool { isHost && !(design?.locked ?? false) }
     private var resolved: ResolvedDesign { DesignResolver.resolve(items: items, design: design, room: room) }
-    private var zones: [FreeZone] { isHost ? FreeZones.compute(items: items, room: room) : [] }
 
     var body: some View {
         let resolved = resolved
@@ -99,10 +94,6 @@ struct RoomPlanView: View {
                     if canEditDesign {
                         Text("Drag any furniture to move it, including things you’re keeping. Moves are saved in \(design?.name ?? Design.workingName); the room itself doesn’t change.")
                             .textRole(.hint)
-                        if !zones.isEmpty {
-                            Text("Dashed green areas are floor freed up by things leaving. Tap one to see only furniture that fits there.")
-                                .textRole(.hint)
-                        }
                     }
                 }
                 if let entry = resolved.entries.first(where: { $0.id == selectedPiece && $0.style == .newPiece }),
@@ -303,13 +294,10 @@ struct RoomPlanView: View {
     }
 
     private func planView(_ resolved: ResolvedDesign, glow: Double) -> some View {
-        let zoneId: Int? = if case .zone(let id) = fitMode { id } else { nil }
         return FloorPlanView(
             room: room, entries: resolved.entries, showGhosts: showHidden,
             selectedId: selectedPiece, highlightId: highlight?.placementId, glow: glow,
             onSelect: { id in selectedPiece = id },
-            zones: canEditDesign ? zones : [], selectedZone: zoneId,
-            onSelectZone: { id in fitMode = id.map { .zone($0) } ?? .any; if id != nil { showFit = true } },
             onMovePiece: canEditDesign ? { id, x, z in move(id, x: x, z: z, yaw: nil, in: resolved) } : nil,
             movableIds: movableIds(resolved))
             .card(padding: Space.l, radius: Radius.cardLarge)
@@ -517,15 +505,6 @@ struct RoomPlanView: View {
 
     // MARK: Catalogue
 
-    private var activeSpace: FitSpace? {
-        switch fitMode {
-        case .any: nil
-        case .custom: customSpace
-        case .zone(let id):
-            zones.first { $0.id == id }.map { FitSpace(w: $0.rect.w, d: $0.rect.d, h: Double(room.heightCm)) }
-        }
-    }
-
     /// Kinds of furniture the room's planned use needs ("Home office" → desks, seating…), first.
     private var suggestedKinds: [CatalogPiece.Category] { CatalogPiece.Category.suggested(for: room.futureUse) }
 
@@ -580,16 +559,14 @@ struct RoomPlanView: View {
     }
 
     private func catalogue(_ resolved: ResolvedDesign, onPlace: @escaping (CatalogPiece) -> Void) -> some View {
-        let space = activeSpace
         let all = catalogueChoices
         // Copies of things already here and your own pieces are always offered; furniture is
         // offered only when it fits.
         let checksFit = searching || (shownCategory != .existing && shownCategory != .custom)
         let floor = FreeFloor(room: room, obstacles: resolved.entries.filter { !$0.isGhost && !$0.isFlat }.map(\.footprint))
         let inRoom = checksFit ? all.filter { $0.source != .catalogue || fitsRoom($0, in: resolved, floor: floor) } : all
-        let shown = space.map { s in inRoom.filter { $0.source != .catalogue || Fit.of($0, in: s) != .no } } ?? inRoom
+        let shown = inRoom
         let hidden = all.count - shown.count
-        let zone: FreeZone? = if case .zone(let id) = fitMode { zones.first { $0.id == id } } else { nil }
 
         return VStack(alignment: .leading, spacing: Space.m) {
             Text("Add furniture").font(.cardTitle).accessibilityAddTraits(.isHeader)
@@ -616,8 +593,6 @@ struct RoomPlanView: View {
                            accessibilityLabel: "Furniture categories")
             }
 
-            fitFilter(zone: zone)
-
             if shownCategory == .custom && !searching {
                 Button { showCustom = true } label: { Label("Add a piece by its size", systemImage: "plus") }
                     .buttonStyle(.app(.primary, size: .compact))
@@ -629,17 +604,15 @@ struct RoomPlanView: View {
             }
 
             if shown.isEmpty {
-                Text(emptyCatalogueText(allCount: all.count, zone: zone)).textRole(.secondary)
+                Text(emptyCatalogueText(allCount: all.count)).textRole(.secondary)
             } else {
                 if hidden > 0 {
-                    Text(space == nil
-                         ? "\(hidden) \(hidden == 1 ? "piece doesn’t" : "pieces don’t") fit anywhere in the room right now, around the furniture that’s staying, so \(hidden == 1 ? "it’s" : "they’re") hidden. Move or remove something to make space."
-                         : "Showing the \(shown.count) that fit \(zone.map { "where the \(zoneTitle($0).lowercased()) \($0.freedBy.count == 1 ? "was" : "were")" } ?? "your measurements").")
+                    Text("\(hidden) \(hidden == 1 ? "piece doesn’t" : "pieces don’t") fit anywhere in the room right now, around the furniture that’s staying, so \(hidden == 1 ? "it’s" : "they’re") hidden. Move or remove something to make space.")
                         .textRole(.hint)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: Space.m)], spacing: Space.m) {
                     ForEach(shown) { piece in
-                        PieceCard(piece: piece, units: units, fit: space.flatMap { room.measured ? Fit.of(piece, in: $0) : nil },
+                        PieceCard(piece: piece, units: units,
                                   room: room, onDetails: { detailPiece = piece }) { onPlace(piece) }
                     }
                 }
@@ -650,54 +623,11 @@ struct RoomPlanView: View {
         .padding(.top, Space.s)
     }
 
-    private func emptyCatalogueText(allCount: Int, zone: FreeZone?) -> String {
+    private func emptyCatalogueText(allCount: Int) -> String {
         if searching && allCount == 0 { return "No furniture matches “\(search.trimmed)”." }
         if shownCategory == .custom && !searching { return "Nothing of your own yet." }
         if allCount == 0 { return "Nothing here yet." }
-        if zone != nil { return "Nothing here fits in that space. Choose “Anywhere in the room” to see more." }
-        if fitMode == .custom { return "Nothing here fits those measurements." }
         return "Nothing here fits in the room right now. Try another tab, or move or remove something to make space."
-    }
-
-    /// "Bed" / "Bed and desk": what used to stand in a freed-up space.
-    private func zoneTitle(_ zone: FreeZone) -> String {
-        guard !zone.freedBy.isEmpty else { return zone.label }
-        let names = zone.freedBy
-        return names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names.last!
-    }
-
-    /// "Where should it fit?": everything shown already fits the room; this narrows it to one spot.
-    private func fitFilter(zone: FreeZone?) -> some View {
-        DisclosureGroup(isExpanded: $showFit) {
-            VStack(alignment: .leading, spacing: Space.s) {
-                Text("Only furniture that fits is shown. To narrow it down, pick the spot you want to fill.")
-                    .textRole(.secondary)
-                PickRow(title: "Anywhere in the room", subtitle: "Fits on the free floor, around the things that are staying",
-                        isSelected: fitMode == .any) { fitMode = .any }
-                ForEach(zones) { z in
-                    PickRow(title: z.freedBy.isEmpty ? z.label : "Where the \(zoneTitle(z).lowercased()) \(z.freedBy.count == 1 ? "was" : "were")",
-                            subtitle: "\(z.label) · \(units.roomLength(z.rect.w)) × \(units.roomLength(z.rect.d)) freed up",
-                            isSelected: fitMode == .zone(z.id)) { fitMode = .zone(z.id) }
-                }
-                PickRow(title: "A space I measure", subtitle: "Type in the size, like an alcove or the wall by the window",
-                        isSelected: fitMode == .custom) { fitMode = .custom }
-                if fitMode == .custom {
-                    DimensionFields(units: units, w: $customSpace.w, d: $customSpace.d, h: $customSpace.h)
-                }
-            }
-            .padding(.top, Space.s)
-        } label: {
-            HStack {
-                Label("Where should it fit?", systemImage: "ruler")
-                Spacer()
-                Text(fitMode == .any ? "Anywhere" : fitMode == .custom ? "My measurements" : (zone.map(zoneTitle) ?? "Freed-up space"))
-                    .fontWeight(.medium).foregroundStyle(Color.textPrimary)
-            }
-            .font(.detail)
-            .foregroundStyle(Color.textSecondary)
-            .frame(minHeight: Size.tapTarget)
-        }
-        .tint(Color.iconNeutral)
     }
 
     /// The live AR view, showing this plan version. Moves made there save to the plan.
@@ -754,8 +684,7 @@ struct RoomPlanView: View {
     private func place(_ piece: CatalogPiece) {
         let target = canEditDesign && design != nil ? design! : DesignActions.workingDesign(in: room, existing: designs, sync: sync)
         if target.id != design?.id { pick(target) }
-        let zone: FreeZone? = if case .zone(let id) = fitMode { zones.first { $0.id == id } } else { nil }
-        let (placement, fits) = DesignActions.addPiece(piece, to: target, room: room, items: items, zone: zone, sync: sync)
+        let (placement, fits) = DesignActions.addPiece(piece, to: target, room: room, items: items, zone: nil, sync: sync)
         selectedPiece = placement.id
         let added = JustPlaced(placementId: placement.id, name: piece.name, fits: fits)
         highlight = added
@@ -772,7 +701,6 @@ struct RoomPlanView: View {
 private struct PieceCard: View {
     let piece: CatalogPiece
     let units: UnitSystem
-    let fit: Fit?
     let room: Room
     /// The piece's details: a big picture, 3D, and "Add to the plan".
     var onDetails: () -> Void
@@ -787,10 +715,6 @@ private struct PieceCard: View {
                             .frame(maxWidth: .infinity)
                             .aspectRatio(1.1, contentMode: .fit)
                             .clipShape(RoundedRectangle(cornerRadius: Radius.thumb))
-                        if let fit {
-                            AppTag(kind: .fit(fit), text: fit.label)
-                                .padding(Space.s)
-                        }
                     }
                     Text(piece.name).font(.detailStrong).foregroundStyle(Color.textPrimary)
                         .multilineTextAlignment(.leading)
@@ -805,7 +729,7 @@ private struct PieceCard: View {
             }
             .buttonStyle(PressableStyle())
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(piece.name), \(units.dims(piece.w, piece.d, piece.h))\(fit.map { ", \($0.label)" } ?? "")")
+            .accessibilityLabel("\(piece.name), \(units.dims(piece.w, piece.d, piece.h))")
             .accessibilityHint("Shows it bigger, in 3D")
             .accessibilityAddTraits(.isButton)
             Spacer(minLength: 0)
