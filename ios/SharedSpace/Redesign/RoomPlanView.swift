@@ -763,6 +763,8 @@ private struct PieceImage: View {
         } else if case .existing(let id) = piece.source, let item = room.liveItems.first(where: { $0.id == id }) {
             if let own = ItemPhotos.image(of: item) {
                 Image(uiImage: own).resizable().scaledToFill()
+            } else if sync.isLoadingPhoto(of: item) {
+                ItemPhotoLoading()
             } else if let x = item.pinX, let y = item.pinY,
                       let crop = PhotoCrops.crop(roomId: room.id, photo: item.pinPhoto, at: CGPoint(x: x, y: y), revision: sync.photoRevision) {
                 Image(uiImage: crop).resizable().scaledToFill()

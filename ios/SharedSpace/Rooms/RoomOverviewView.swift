@@ -10,6 +10,8 @@ struct RoomOverviewView: View {
     @Environment(Router.self) private var router
     @Query private var items: [Item]
     @Query private var designs: [Design]
+    @State private var showInvite = false
+    @State private var nudgeDismissed = false
 
     init(room: Room) {
         self.room = room
@@ -23,6 +25,7 @@ struct RoomOverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
+                if showsInviteNudge { inviteNudge }
                 if !room.transformLine.isEmpty {
                     Text(room.transformLine).textRole(.secondary)
                 }
@@ -69,6 +72,34 @@ struct RoomOverviewView: View {
         }
         .pageBackground()
         .roomChrome(room)
+        .inviteFlow(isPresented: $showInvite, room: room, items: items)
+        .onAppear { nudgeDismissed = InviteNudge.isDismissed(room) }
+    }
+
+    private var showsInviteNudge: Bool {
+        !nudgeDismissed && InviteNudge.applies(room, items: items, isHost: canEdit)
+    }
+
+    /// Things were tagged "Someone else’s" while setting up, and nobody is invited yet.
+    private var inviteNudge: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            HStack(alignment: .top, spacing: Space.m) {
+                IconCircle(symbol: "person.badge.plus", tone: .sage)
+                Text("Some of these things belong to someone else. Invite them to decide.")
+                    .textRole(.bodyStrong)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Space.s) {
+                Button { showInvite = true } label: { Label("Invite", systemImage: "paperplane") }
+                    .buttonStyle(.app(.primary, size: .compact))
+                Button("Not now") {
+                    InviteNudge.dismiss(room)
+                    withAnimation { nudgeDismissed = true }
+                }
+                .buttonStyle(.app(.neutral, size: .compact))
+            }
+        }
+        .card(padding: Space.l, radius: Radius.tile)
     }
 
     /// "Sorting · 7 of 11 decided  ›": opens that goal's tab.

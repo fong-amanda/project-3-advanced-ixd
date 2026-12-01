@@ -3,10 +3,11 @@ import SwiftUI
 
 /// Creating a room, in five short steps (four after a LiDAR scan, three for an empty room):
 /// room details → goals → size → photos (only when the room was drawn, not scanned) → check
-/// what's in it. Ends with "Create room" (and invite).
+/// what's in it. Ends with "Create room". Inviting someone happens afterwards, from the room
+/// (People tab, or the prompts on the Room and Sort tabs); things can be tagged "Someone else’s" now.
 struct NewRoomFlow: View {
-    /// Called with the new room, and whether to open the invite next.
-    var onCreate: (Room, Bool) -> Void
+    /// Called with the new room.
+    var onCreate: (Room) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(SyncEngine.self) private var sync
@@ -21,8 +22,6 @@ struct NewRoomFlow: View {
     @State private var hasItems = true
     @State private var sortGoal = true
     @State private var planGoal = true
-    @State private var invite = false
-    @State private var guestName = ""
     @State private var shape = RoomShape.rectangle(width: 340, length: 380)
     private var width: Double { shape.bounds.maxX }
     private var length: Double { shape.bounds.maxZ }
@@ -152,21 +151,20 @@ struct NewRoomFlow: View {
                     captured = room
                     hasItems = hasItems || !result.objects.isEmpty
                     items.removeAll { $0.scanned != nil || $0.fromScanCheck }
-                    items += result.objects.map { Draft(name: $0.name, owner: invite ? .guest : .host, scanned: $0) }
-                    items += result.added.map { Draft(name: $0.name, owner: invite ? .guest : .host, category: $0.category, fromScanCheck: true) }
+                    items += result.objects.map { Draft(name: $0.name, owner: .host, scanned: $0) }
+                    items += result.added.map { Draft(name: $0.name, owner: .host, category: $0.category, fromScanCheck: true) }
                 }
             }
             .sheet(isPresented: Binding(get: { findIn != nil }, set: { if !$0 { findIn = nil } })) {
                 if let index = findIn, photos.indices.contains(index) {
-                    // In a new room, things already follow the "whose things are in this room" answer.
-                    DetectionReviewSheet(image: photos[index], existing: existingThings(on: index)) { chosen, _ in
-                        addSuggestions(chosen, photo: index)
+                    DetectionReviewSheet(image: photos[index], existing: existingThings(on: index),
+                                         ownerChoices: Self.ownerChoices, defaultOwner: .host) { chosen, owner in
+                        addSuggestions(chosen, photo: index, owner: owner)
                     }
                 }
             }
             .sheet(item: $editing) { edit in
-                DraftItemSheet(draft: edit.index.map { items[$0] }, number: edit.index.map { $0 + 1 },
-                               guestName: invite ? guestName.trimmed : nil) { result in
+                DraftItemSheet(draft: edit.index.map { items[$0] }, number: edit.index.map { $0 + 1 }) { result in
                     if let i = edit.index {
                         if let result { items[i].name = result.name; items[i].owner = result.owner } else { items.remove(at: i) }
                     } else if let result {
@@ -200,12 +198,6 @@ struct NewRoomFlow: View {
                 SectionLabel("Are there items to sort?")
                 PickRow(title: "Yes, there are items", isSelected: hasItems) { hasItems = true }
                 PickRow(title: "No, the room is empty", isSelected: !hasItems) { hasItems = false }
-            }
-            VStack(alignment: .leading, spacing: Space.s) {
-                SectionLabel("Who’s helping?")
-                PickRow(title: "Just me", isSelected: !invite) { invite = false }
-                PickRow(title: "Invite someone", isSelected: invite) { invite = true }
-                if invite { field("Their first name", text: $guestName, placeholder: "Alex", content: .givenName) }
             }
         }
     }
@@ -258,7 +250,7 @@ struct NewRoomFlow: View {
     private var photosStep: some View {
         VStack(alignment: .leading, spacing: Space.l) {
             // Only rooms drawn by hand get here: a scanned room already has its furniture.
-            Text("You drew this room instead of scanning it, so we don’t know what’s in it yet. Take a photo of the room as it looks today. Next, you’ll tap each thing in the photo to list it, so \(invite && !guestName.trimmed.isEmpty ? "you and \(guestName.trimmed)" : "you") can decide what stays.")
+            Text("You drew this room instead of scanning it, so we don’t know what’s in it yet. Take a photo of the room as it looks today. Next, you’ll tap each thing in the photo to list it, so you can decide what stays.")
                 .textRole(.body)
             // True to what happens: "Find things in this photo" runs an on-device Core ML model
             // (PhotoDetector), then checks the scan only to avoid duplicates.
@@ -425,7 +417,7 @@ struct NewRoomFlow: View {
             default: return "Use these photos"
             }
         }
-        return invite ? "Create room & invite \(guestName.trimmed)" : "Create room"
+        return "Create room"
     }
 
     private func next() {
@@ -433,14 +425,12 @@ struct NewRoomFlow: View {
         if current == .details {
             if askName && myName.trimmed.isEmpty { problem = "Enter your name."; return }
             if roomName.trimmed.isEmpty { problem = "Give the room a name."; return }
-            if invite && guestName.trimmed.isEmpty { problem = "Enter their first name."; return }
         }
         if isLastStep { create() } else { withMotion(reduceMotion: reduceMotion) { step += 1 } }
     }
 
     private func create() {
         if askName { Identity.name = myName }
-        let guest = invite ? guestName.trimmed : ""
         let room = sync.createRoom(name: roomName.trimmed, currentUse: currentUse.isEmpty ? (hasItems ? "Room" : "Empty room") : currentUse,
                                    futureUse: futureUse.trimmed, hostName: Identity.name)
         room.shape = shape
@@ -454,7 +444,6 @@ struct NewRoomFlow: View {
         room.heightCm = Int(height)
         room.measured = measured
         room.unitSystem = units
-        if !guest.isEmpty { room.guestName = guest }
         sync.save(room)
         if hasItems {
             for (i, image) in photos.enumerated() {
@@ -479,7 +468,7 @@ struct NewRoomFlow: View {
             }
         }
         dismiss()
-        onCreate(room, !guest.isEmpty)
+        onCreate(room)
     }
 
     // MARK: Helpers
@@ -492,25 +481,24 @@ struct NewRoomFlow: View {
     }
 
     /// Confirmed suggestions: a scanned thing gets its number on the photo; anything else is added.
-    private func addSuggestions(_ chosen: [DetectionSuggestion], photo: Int) {
+    private func addSuggestions(_ chosen: [DetectionSuggestion], photo: Int, owner: Owner) {
         for s in chosen {
             if let match = s.match, let i = items.firstIndex(where: { $0.id == match.id }) {
                 items[i].name = s.name
                 items[i].pin = s.pin
                 items[i].photo = photo
             } else {
-                items.append(Draft(name: s.name, owner: invite ? .guest : .host, pin: s.pin, photo: photo, category: s.category))
+                items.append(Draft(name: s.name, owner: owner, pin: s.pin, photo: photo, category: s.category))
             }
         }
     }
 
 
+    /// Whose things are whose, before anyone is invited. "Someone else’s" gets a name later.
+    static let ownerChoices: [(owner: Owner, title: String)] = [(.host, "Mine"), (.guest, SortRules.someoneElses), (.shared, "Shared")]
+
     private func ownerText(_ owner: Owner) -> String {
-        switch owner {
-        case .guest: guestName.trimmed.isEmpty ? "Theirs" : guestName.trimmed
-        case .shared: "Both"
-        default: "Mine"
-        }
+        Self.ownerChoices.first { $0.owner == owner }?.title ?? "Mine"
     }
 
     private func field(_ label: String, text: Binding<String>, placeholder: String, content: UITextContentType? = nil) -> some View {
@@ -542,7 +530,6 @@ private struct DraftItemSheet: View {
     let draft: NewRoomFlow.Draft?
     /// Its number in the list (and on the photo).
     var number: Int? = nil
-    let guestName: String?
     /// nil = remove.
     var onDone: ((name: String, owner: Owner)?) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -577,11 +564,12 @@ private struct DraftItemSheet: View {
                     TextField("Sewing machine", text: $name, prompt: Text("Sewing machine").foregroundStyle(Color.textSecondary)).textFieldStyle(.app).submitLabel(.done)
                 }
                 VStack(alignment: .leading, spacing: Space.s) {
-                    SectionLabel("Owner")
-                    PickRow(title: "Me", isSelected: owner == .host) { owner = .host }
-                    if let guestName, !guestName.isEmpty {
-                        PickRow(title: guestName, isSelected: owner == .guest) { owner = .guest }
-                        PickRow(title: "Both", isSelected: owner == .shared) { owner = .shared }
+                    SectionLabel("Whose is it?")
+                    ForEach(NewRoomFlow.ownerChoices, id: \.owner) { choice in
+                        PickRow(title: choice.title, isSelected: owner == choice.owner) { owner = choice.owner }
+                    }
+                    if owner == .guest {
+                        Text("No name needed yet. Invite them once the room is made.").textRole(.hint)
                     }
                 }
                 Button("Save item") {
@@ -602,7 +590,7 @@ private struct DraftItemSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .onAppear {
                 name = draft?.name ?? ""
-                owner = draft?.owner ?? (guestName?.isEmpty == false ? .guest : .host)
+                owner = draft?.owner ?? .host
             }
         }
         .presentationDetents([.medium, .large])

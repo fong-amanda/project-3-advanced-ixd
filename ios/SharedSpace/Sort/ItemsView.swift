@@ -17,6 +17,7 @@ struct ItemsView: View {
     @State private var view: Bucket = .needs
     @State private var filter = ItemFilter()
     @State private var showFilter = false
+    @State private var showInvite = false
     @State private var stage: Stage = .photo
     @State private var photoIndex = 0
     @State private var selectedId: UUID?
@@ -125,6 +126,7 @@ struct ItemsView: View {
         }
         #endif
         .sheet(isPresented: $showFilter) { FilterSheet(room: room, me: me, filter: $filter) }
+        .inviteFlow(isPresented: $showInvite, room: room, items: Array(items))
         .sheet(isPresented: $showSummary) {
             SortSummarySheet(items: relevant, room: room, me: me) { router.roomTab = room.planEnabled ? .plan : .room }
         }
@@ -315,7 +317,7 @@ struct ItemsView: View {
 
             ChipPicker(options: [
                 .init(value: Bucket.needs, title: "For you to decide", count: sets[.needs]?.count),
-                .init(value: Bucket.waiting, title: room.hasGuest ? "Waiting for \(room.name(of: me.other))" : "Waiting for a decision",
+                .init(value: Bucket.waiting, title: room.hasGuest ? "Waiting for \(room.name(of: me.other))" : SortRules.notSharedYet,
                       count: sets[.waiting]?.count),
                 .init(value: Bucket.decided, title: "Decided", count: sets[.decided]?.count),
             ], selection: $view, accessibilityLabel: "Items")
@@ -342,6 +344,9 @@ struct ItemsView: View {
                 .buttonStyle(.app(.primary, size: .compact, width: .hug))
                 .lineLimit(1)
                 .layoutPriority(1)
+            }
+            if view == .waiting && canInvite && (sets[.waiting] ?? []).contains(where: { SortRules.needsInvite($0, room: room) }) {
+                inviteToDecide("These belong to someone else.")
             }
         }
         .padding(.vertical, Space.m)
@@ -487,15 +492,33 @@ struct ItemsView: View {
     private func choices(_ item: Item, next: UUID?) -> some View {
         let deciding = SortRules.canDecide(item, as: me, in: room)
         let owner = item.owner.role.map { room.name(of: $0) } ?? room.name(of: me.other)
+        let waitsForInvite = SortRules.needsInvite(item, room: room)
         return VStack(alignment: .leading, spacing: Space.s) {
-            Text(deciding ? "Your decision" : "Suggest to \(owner)").textRole(.label)
+            Text(deciding ? "Your decision" : waitsForInvite ? "Your suggestion" : "Suggest to \(owner)").textRole(.label)
             // Choosing changes only the button and the row's tag: the row stays open, in place.
             DecisionButtons(item: item, room: room, me: me)
-            if !deciding {
+            if waitsForInvite && canInvite {
+                inviteToDecide("It’s someone else’s to decide.")
+            } else if !deciding {
                 Text("It’s \(owner)’s to decide. They’ll see your suggestion.").textRole(.hint)
             }
         }
         .padding(.trailing, Space.s)
+    }
+
+    /// The host, before anyone is invited (not while previewing the guest's view).
+    private var canInvite: Bool { context.canEditRoom && !room.hasGuest }
+
+    /// "These belong to someone else. Invite to decide": opens the invite.
+    private func inviteToDecide(_ lead: String) -> some View {
+        HStack(spacing: Space.xs) {
+            Text(lead).textRole(.hint)
+            Button("Invite to decide") { showInvite = true }
+                .font(.detailStrong)
+                .foregroundStyle(Color.accent)
+                .frame(minHeight: Size.tapTarget)
+                .buttonStyle(.plain)
+        }
     }
 
     /// Opens or closes one row with a gentle height change. Nothing above it changes, so the row

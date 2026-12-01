@@ -38,6 +38,13 @@ final class Item {
     var pickupDate: Date?
     /// Storage path ("<room>/items/<item>.jpg"). The local copy lives in FileStore.
     var photoPath: String?
+    /// When the photo now in Storage was uploaded (nil: none there yet). Written on the server only
+    /// once the file is in Storage, so the other phone knows when there's a new photo to download.
+    var photoUpdatedAt: Date? = nil
+    /// Local only: `photoUpdatedAt` of the copy on this phone (downloaded, or the one uploaded from here).
+    var photoCachedAt: Date? = nil
+    /// Local only: this phone has a photo for this item that isn't in Storage yet ("Photo not uploaded yet").
+    var photoUploadPending: Bool = false
 
     // Ask: one person asks the other what should happen to this thing.
     var askByRaw: String? = nil
@@ -87,6 +94,10 @@ final class Item {
     }
 
     // MARK: - Typed accessors
+
+    /// The photo taken on this phone hasn't reached the other person yet (offline, or uploading).
+    var photoNotUploaded: Bool { photoUploadPending && deletedAt == nil && Backend.isConfigured }
+    static let photoNotUploadedText = "Photo not uploaded yet"
 
     var category: ItemCategory {
         get { ItemCategory(rawValue: categoryRaw) ?? .other }

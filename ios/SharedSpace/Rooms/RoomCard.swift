@@ -40,6 +40,7 @@ struct RoomSummaryCard: View {
             let mine = progress.undecided - waiting
             return "\(waiting) waiting for \(room.name(of: .guest))" + (mine > 0 ? ", \(mine) for you" : "")
         }
+        if waiting > 0 { return "\(waiting) not shared yet" }
         return progress.undecided == 0 && progress.leaving > 0 ? "\(progress.leaving) leaving the room" : ""
     }
 }

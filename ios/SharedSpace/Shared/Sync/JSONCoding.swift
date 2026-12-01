@@ -83,3 +83,30 @@ extension KeyedDecodingContainer {
         try decodeIfPresent(type, forKey: key) ?? NullCodable(wrappedValue: nil)
     }
 }
+
+/// A column the app reads but never writes in an upsert: decodes like `@NullCodable` (a missing key
+/// is nil), and encoding leaves the key out, so the server keeps its value.
+@propertyWrapper
+struct ReadOnlyColumn<Value: Codable>: Codable {
+    var wrappedValue: Value?
+
+    init(wrappedValue: Value?) { self.wrappedValue = wrappedValue }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        wrappedValue = c.decodeNil() ? nil : try c.decode(Value.self)
+    }
+
+    func encode(to encoder: Encoder) throws {}
+}
+
+extension KeyedDecodingContainer {
+    func decode<T>(_ type: ReadOnlyColumn<T>.Type, forKey key: Key) throws -> ReadOnlyColumn<T> {
+        try decodeIfPresent(type, forKey: key) ?? ReadOnlyColumn(wrappedValue: nil)
+    }
+}
+
+extension KeyedEncodingContainer {
+    /// Leaves `@ReadOnlyColumn` properties out of the JSON entirely.
+    mutating func encode<T>(_ value: ReadOnlyColumn<T>, forKey key: Key) throws {}
+}

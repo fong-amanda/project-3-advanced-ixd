@@ -95,6 +95,8 @@ struct SortCardsView: View {
         if let own = ItemPhotos.image(of: item) {
             Image(uiImage: own).resizable().scaledToFill()
                 .accessibilityLabel("Photo of the \(item.name)")
+        } else if sync.isLoadingPhoto(of: item) {
+            ItemPhotoLoading(side: Size.cardImageMax, fill: .stage)
         } else if let x = item.pinX, let y = item.pinY,
            let crop = PhotoCrops.crop(roomId: room.id, photo: item.pinPhoto, at: CGPoint(x: x, y: y),
                                       revision: sync.photoRevision, zoom: 0.5) {

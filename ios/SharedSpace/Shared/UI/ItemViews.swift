@@ -15,6 +15,8 @@ struct ItemThumb: View {
         Group {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
+            } else if sync.isLoadingPhoto(of: item) {
+                ItemPhotoLoading(side: size)
             } else {
                 CategoryGlyph(category: item.category, side: size)
             }
@@ -32,29 +34,74 @@ struct ItemThumb: View {
 }
 
 /// A thing's own picture (cut from the camera during the LiDAR scan), kept on this phone in
-/// Rooms/<room>/items/<item>.jpg. Scanned things get one so people can tell which table is which.
+/// Rooms/<room>/items/<item>.jpg and in Storage at rooms/<room>/items/<item>.jpg, so the other
+/// person sees which table is which too. SyncEngine uploads and downloads the files.
 @MainActor
 enum ItemPhotos {
+    /// Longest side of an item photo, on the phone and in Storage.
+    static let maxSide: CGFloat = 600
+
     private static let cache = NSCache<NSString, UIImage>()
 
+    static func localURL(_ item: Item) -> URL { FileStore.itemPhotoURL(roomId: item.roomId, itemId: item.id) }
+
+    static func hasLocalFile(_ item: Item) -> Bool { FileStore.exists(localURL(item)) }
+
     static func image(of item: Item) -> UIImage? {
-        guard item.photoPath != nil else { return nil }
+        // Reading these makes a view redraw when a photo is saved or downloaded.
+        _ = item.photoCachedAt
+        guard item.photoPath != nil || item.photoUploadPending else { return nil }
         let key = item.id.uuidString as NSString
         if let hit = cache.object(forKey: key) { return hit }
-        guard let image = UIImage(contentsOfFile: FileStore.itemPhotoURL(roomId: item.roomId, itemId: item.id).path(percentEncoded: false))
-        else { return nil }
+        guard let image = UIImage(contentsOfFile: localURL(item).path(percentEncoded: false)) else { return nil }
         cache.setObject(image, forKey: key)
         return image
     }
 
-    /// Saves the picture (no metadata, at most 800 px) and records it on the item. Call before saving the item.
+    /// Saves the picture (no metadata, at most 600 px) and marks it for upload. Call before `sync.save(item)`,
+    /// which uploads it (now, or once the phone is back online).
     static func save(_ image: UIImage, for item: Item) {
-        guard let jpeg = image.jpegForUpload(maxSide: 800) else { return }
+        guard let jpeg = image.jpegForUpload(maxSide: maxSide), write(jpeg, for: item) else { return }
+        item.photoPath = FileStore.itemPhotoStoragePath(roomId: item.roomId, itemId: item.id)
+        item.photoUploadPending = true
+    }
+
+    /// Writes a photo file for the item (a new one, or one downloaded from the other phone).
+    @discardableResult
+    static func write(_ jpeg: Data, for item: Item) -> Bool {
         do {
-            try jpeg.write(to: FileStore.itemPhotoURL(roomId: item.roomId, itemId: item.id), options: [.atomic, .completeFileProtection])
+            try jpeg.write(to: localURL(item), options: [.atomic, .completeFileProtection])
             cache.removeObject(forKey: item.id.uuidString as NSString)
-            item.photoPath = "\(item.roomId.uuidString.lowercased())/items/\(item.id.uuidString.lowercased()).jpg"
-        } catch {}
+            return true
+        } catch { return false }
+    }
+
+    /// Removes this phone's copy (the item was deleted on the other phone).
+    static func removeLocal(_ item: Item) {
+        try? FileManager.default.removeItem(at: localURL(item))
+        cache.removeObject(forKey: item.id.uuidString as NSString)
+    }
+
+    /// The local photo as it's uploaded: at most 600 px, JPEG, no location or camera details.
+    /// Photos saved by older builds (800 px) are scaled down here.
+    static func uploadData(_ item: Item) -> Data? {
+        guard let image = UIImage(contentsOfFile: localURL(item).path(percentEncoded: false)) else { return nil }
+        return image.jpegForUpload(maxSide: maxSide)
+    }
+}
+
+/// Shown where an item's photo goes while it downloads from the other phone: a soft tile with a spinner.
+struct ItemPhotoLoading: View {
+    var side: CGFloat = Size.thumbnail
+    var fill: Color = .surfaceMuted
+
+    var body: some View {
+        ZStack {
+            fill
+            ProgressView().tint(Color.iconNeutral)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .accessibilityLabel("Photo loading")
     }
 }
 

@@ -27,7 +27,7 @@ settings:
   base:
     SWIFT_VERSION: "5.10"
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "2"
+    CURRENT_PROJECT_VERSION: "3"
 
 targets:
   SharedSpace:
@@ -37,6 +37,12 @@ targets:
       - path: SharedSpace
         excludes:
           - Info.plist
+          - Resources/Furniture             # copied as a folder below
+          - Resources/Supabase.local.plist  # git-ignored; the build script below copies it in
+      # The app reads Furniture/catalog.json and Furniture/<model>.usdz, so keep the folder.
+      - path: SharedSpace/Resources/Furniture
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: Supabase
         product: Supabase

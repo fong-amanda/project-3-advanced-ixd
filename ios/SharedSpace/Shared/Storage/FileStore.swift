@@ -51,5 +51,10 @@ enum FileStore {
         "\(roomId.uuidString.lowercased())/photos/\(index).jpg"
     }
 
+    /// Item photo in the "rooms" bucket: <room>/items/<item>.jpg, lower-case like the policies expect.
+    static func itemPhotoStoragePath(roomId: UUID, itemId: UUID) -> String {
+        "\(roomId.uuidString.lowercased())/items/\(itemId.uuidString.lowercased()).jpg"
+    }
+
     static func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
 }

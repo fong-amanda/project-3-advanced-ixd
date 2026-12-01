@@ -86,12 +86,29 @@ enum SortRules {
     }
 
     /// "Sam’s", "Shared" — or nil when it's yours (or nobody's yet), which needs no tag.
+    /// Before anyone is invited, the other person's things are "Someone else’s".
     static func ownerLabel(_ item: Item, room: Room, me: Role) -> String? {
         switch item.owner {
         case .unassigned: nil
         case .shared: "Shared"
-        case .host, .guest: item.owner == Owner(me) ? nil : possessive(room.name(of: item.owner.role!))
+        case .host, .guest:
+            item.owner == Owner(me) ? nil
+                : item.owner == .guest && !room.hasGuest ? Self.someoneElses
+                : possessive(room.name(of: item.owner.role!))
         }
+    }
+
+    static let someoneElses = "Someone else’s"
+    static let notSharedYet = "Not shared yet"
+
+    /// Tagged "Someone else’s" while nobody has been invited: it waits for an invite, not a person.
+    static func needsInvite(_ item: Item, room: Room) -> Bool {
+        item.owner == .guest && !room.hasGuest && !item.isDecided
+    }
+
+    /// "Waiting for Alex", or "Not shared yet" before anyone is invited.
+    static func waitingText(for owner: Role, room: Room) -> String {
+        owner == .guest && !room.hasGuest ? notSharedYet : "Waiting for \(room.name(of: owner))"
     }
 
     static func possessive(_ name: String) -> String {
@@ -113,7 +130,9 @@ enum SortRules {
         var parts: [String] = []
         if mine > 0 { parts.append("\(mine) for you to decide") }
         if asks > 0 { parts.append("\(asks) question\(asks == 1 ? "" : "s") for you") }
-        if theirs > 0 { parts.append("\(theirs) waiting for \(room.name(of: me.other))") }
+        if theirs > 0 {
+            parts.append(me == .host && !room.hasGuest ? "\(theirs) not shared yet" : "\(theirs) waiting for \(room.name(of: me.other))")
+        }
         return parts.isEmpty ? "Everything’s decided" : parts.joined(separator: " · ")
     }
 }

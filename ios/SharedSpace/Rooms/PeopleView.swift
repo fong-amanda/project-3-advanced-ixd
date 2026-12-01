@@ -130,6 +130,43 @@ struct PeopleView: View {
     }
 }
 
+/// "Invite someone" from anywhere in a room: name them (and say whose things are in the room),
+/// then send or copy the invite with the room code.
+private struct InviteFlow: ViewModifier {
+    @Binding var isPresented: Bool
+    let room: Room
+    let items: [Item]
+    @Environment(SyncEngine.self) private var sync
+    @State private var showInvite = false
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $isPresented) {
+                AddGuestSheet(room: room, items: items) { if sync.isShared { showInvite = true } }
+            }
+            .sheet(isPresented: $showInvite) { InviteSheet(room: room, items: items) }
+    }
+}
+
+extension View {
+    func inviteFlow(isPresented: Binding<Bool>, room: Room, items: [Item]) -> some View {
+        modifier(InviteFlow(isPresented: isPresented, room: room, items: items))
+    }
+}
+
+/// Before anyone is invited, the room's tag on things that are "Someone else’s": invite them to decide.
+/// Dismissed per room with "Not now".
+enum InviteNudge {
+    private static func key(_ room: Room) -> String { "inviteNudge.dismissed.\(room.id.uuidString)" }
+    static func isDismissed(_ room: Room) -> Bool { UserDefaults.standard.bool(forKey: key(room)) }
+    static func dismiss(_ room: Room) { UserDefaults.standard.set(true, forKey: key(room)) }
+
+    /// Show a prompt: nobody invited yet, and something still waits for that person.
+    static func applies(_ room: Room, items: [Item], isHost: Bool) -> Bool {
+        isHost && !room.hasGuest && room.sortEnabled && items.contains { SortRules.needsInvite($0, room: room) }
+    }
+}
+
 /// Name the second person, and say whose things are in the room so owners are set in one go.
 struct AddGuestSheet: View {
     let room: Room
@@ -164,7 +201,11 @@ struct AddGuestSheet: View {
             .appSheet()
             .appNavigation(room.hasGuest ? "Change their name" : "Invite someone")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-            .onAppear { name = room.guestName ?? "" }
+            .onAppear {
+                name = room.guestName ?? ""
+                // Things already tagged "Someone else’s" while setting up: keep everyone's tags.
+                if items.contains(where: { $0.owner == .guest }) { things = .mixed }
+            }
         }
         .presentationDetents([.medium])
     }

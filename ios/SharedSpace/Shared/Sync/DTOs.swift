@@ -145,7 +145,10 @@ struct ItemDTO: Codable {
     var note: String
     @NullCodable var noteBy: String?
     @NullCodable var pickupDate: Date?
-    @NullCodable var photoPath: String?
+    // Read only: these two are written by SyncEngine's photo upload alone (once the file is in
+    // Storage), never by an item upsert, so a stale copy of the row can't undo a new photo.
+    @ReadOnlyColumn var photoPath: String?
+    @ReadOnlyColumn var photoUpdatedAt: Date?
     // Added Nov 2026 (sharedSpaceCharline7).
     @NullCodable var askBy: String?
     @NullCodable var askTo: String?
@@ -169,6 +172,7 @@ struct ItemDTO: Codable {
         decidedBy = i.decidedByRaw; decidedAt = i.decidedAt
         suggestion = i.suggestionRaw; suggestedBy = i.suggestedByRaw; suggestedAt = i.suggestedAt
         note = i.note; noteBy = i.noteByRaw; pickupDate = i.pickupDate; photoPath = i.photoPath
+        photoUpdatedAt = i.photoUpdatedAt
         sortOrder = i.sortOrder; createdAt = i.createdAt; updatedAt = i.updatedAt; deletedAt = i.deletedAt
     }
 }
@@ -181,7 +185,9 @@ extension Item {
         ownerRaw = d.owner; statusRaw = d.status; moveDestination = d.moveDestination
         decidedByRaw = d.decidedBy; decidedAt = d.decidedAt
         suggestionRaw = d.suggestion; suggestedByRaw = d.suggestedBy; suggestedAt = d.suggestedAt
-        note = d.note; noteByRaw = d.noteBy; pickupDate = d.pickupDate; photoPath = d.photoPath
+        note = d.note; noteByRaw = d.noteBy; pickupDate = d.pickupDate
+        // A photo waiting to upload from this phone is newer than whatever the server has.
+        if !photoUploadPending { photoPath = d.photoPath; photoUpdatedAt = d.photoUpdatedAt }
         askByRaw = d.askBy; askToRaw = d.askTo; askedAt = d.askedAt
         pinX = d.pinX; pinY = d.pinY; pinPhoto = d.pinPhoto ?? 0
         sortOrder = d.sortOrder; createdAt = d.createdAt; updatedAt = d.updatedAt; deletedAt = d.deletedAt

@@ -27,7 +27,7 @@ struct ItemDetailSheet: View {
                     header
                     decision
                     if room.hasGuest && !SortRules.isAskedOf(item, me: me) && !item.isDecided { askButton }
-                    if room.hasGuest || me == .guest { ownerPicker }
+                    if room.hasGuest || me == .guest || context.canEditRoom { ownerPicker }
                     noteField
                     details
                 }
@@ -45,9 +45,7 @@ struct ItemDetailSheet: View {
                 note = item.note
             }
             .onDisappear(perform: commitText)
-            .sheet(isPresented: $showAddGuest) {
-                AddGuestSheet(room: room, items: room.liveItems) { SortActions.setOwner(.guest, for: item, sync: sync) }
-            }
+            .inviteFlow(isPresented: $showAddGuest, room: room, items: room.liveItems)
             .confirmationDialog("Remove \(item.name)?", isPresented: $confirmRemove, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) {
                     SortActions.remove(item, sync: sync)
@@ -68,10 +66,13 @@ struct ItemDetailSheet: View {
             VStack(alignment: .leading, spacing: Space.s) {
                 Text(item.name).textRole(.sectionTitle)
                 Text(units.dims(item.widthCm, item.depthCm, item.heightCm)).textRole(.secondary)
+                if item.photoNotUploaded {
+                    Label(Item.photoNotUploadedText, systemImage: "icloud.slash").textRole(.secondary)
+                }
                 if item.isDecided {
                     StatusTag(item: item, room: room, me: me)
                 } else if let owner = item.owner.role, owner != me {
-                    AppTag(kind: .neutral, text: "Waiting for \(room.name(of: owner))")
+                    AppTag(kind: .neutral, text: SortRules.waitingText(for: owner, room: room))
                 }
             }
         }
@@ -118,10 +119,11 @@ struct ItemDetailSheet: View {
 
     private var ownerPicker: some View {
         let other = me.other
+        let named = room.hasGuest || other == .host
         let segments: [ChipOption<Owner>] = [
-            .init(value: Owner(me), title: "Me"),
-            .init(value: Owner(other), title: room.hasGuest || other == .host ? room.name(of: other) : "Someone else"),
-            .init(value: .shared, title: "Both"),
+            .init(value: Owner(me), title: named ? "Me" : "Mine"),
+            .init(value: Owner(other), title: named ? room.name(of: other) : SortRules.someoneElses),
+            .init(value: .shared, title: named ? "Both" : "Shared"),
         ]
         return VStack(alignment: .leading, spacing: Space.s) {
             SectionLabel("Belongs to")
@@ -129,6 +131,13 @@ struct ItemDetailSheet: View {
             if item.isDecided && item.owner != .shared {
                 Text("Changing the owner clears the decision, so the new owner can decide.")
                     .textRole(.hint)
+            }
+            if SortRules.needsInvite(item, room: room) && context.canEditRoom {
+                Button("Invite to decide") { showAddGuest = true }
+                    .font(.detailStrong)
+                    .foregroundStyle(Color.accent)
+                    .frame(minHeight: Size.tapTarget)
+                    .buttonStyle(.plain)
             }
         }
     }
@@ -170,12 +179,9 @@ struct ItemDetailSheet: View {
 
     // MARK: Helpers
 
+    /// "Someone else’s" needs no name yet: inviting can come later.
     private func pickOwner(_ owner: Owner) {
-        if owner == .guest && !room.hasGuest && context.realRole == .host {
-            showAddGuest = true
-        } else {
-            SortActions.setOwner(owner, for: item, sync: sync)
-        }
+        SortActions.setOwner(owner, for: item, sync: sync)
     }
 
     private func commitText() {

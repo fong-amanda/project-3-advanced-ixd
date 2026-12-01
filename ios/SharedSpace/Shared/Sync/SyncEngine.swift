@@ -3,6 +3,7 @@ import Network
 import Observation
 import Supabase
 import SwiftData
+import UIKit
 
 /// Keeps SwiftData (local cache) and Supabase (shared truth) in step.
 ///
@@ -31,6 +32,11 @@ final class SyncEngine {
     var lastDecision: DecisionUndo?
     /// Bumped whenever a room photo arrives on disk, so views showing photos redraw.
     private(set) var photoRevision = 0
+    /// Item photos downloading from Storage right now, or whose last download failed.
+    private(set) var itemPhotoLoads: [UUID: PhotoLoad] = [:]
+    enum PhotoLoad { case loading, failed }
+    /// Items whose photo is being uploaded, downloaded or removed, so each runs once at a time.
+    private var photoJobs: Set<UUID> = []
 
     private(set) var openRoomId: UUID?
     private var channel: RealtimeChannelV2?
@@ -213,7 +219,7 @@ final class SyncEngine {
             var paths: [String] = []
             for sub in ["", "photos", "items"] {
                 let prefix = sub.isEmpty ? folder : "\(folder)/\(sub)"
-                let files = try await bucket.list(path: prefix)
+                let files = try await bucket.list(path: prefix, options: SearchOptions(limit: 1000))
                 paths += files.filter { $0.id != nil }.map { "\(prefix)/\($0.name)" }   // id is nil for folders
             }
             if !paths.isEmpty { _ = try await bucket.remove(paths: paths) }
@@ -336,7 +342,8 @@ final class SyncEngine {
     }
 
     private func uploadPhoto(roomId: UUID, index: Int) async {
-        guard let client = Backend.client, isSignedIn,
+        // Not on the server yet: inserting the room uploads its photos straight after.
+        guard let client = Backend.client, isSignedIn, fetch(Room.self, id: roomId)?.existsRemotely == true,
               let data = try? Data(contentsOf: FileStore.roomPhotoURL(roomId, index: index)) else { return }
         do {
             try await client.storage.from("rooms").upload(
@@ -365,26 +372,154 @@ final class SyncEngine {
         }
     }
 
+    // MARK: - Item photos
+
+    /// True while this item's photo is downloading (views show a spinner instead of a blank).
+    func isLoadingPhoto(of item: Item) -> Bool { itemPhotoLoads[item.id] == .loading }
+
+    /// Whether this phone looks after the item's photo in Storage: the host (who may replace or
+    /// delete any item photo), or whoever took a photo here that hasn't uploaded yet.
+    private func managesPhoto(of item: Item) -> Bool {
+        item.photoUploadPending || item.room?.role(of: userId) == .host
+    }
+
+    /// Brings an item's photo in line with the server:
+    /// * deleted item: remove its photo from Storage (host or uploader) and from a guest's phone;
+    /// * photo here that isn't in Storage: upload it (new photo, offline, or the backfill);
+    /// * newer photo in Storage than on this phone: download it.
+    func syncPhoto(of item: Item) async {
+        guard let client = Backend.client, isSignedIn, item.room != nil, !photoJobs.contains(item.id) else { return }
+        photoJobs.insert(item.id)
+        defer { photoJobs.remove(item.id) }
+
+        if item.deletedAt != nil {
+            if managesPhoto(of: item) {
+                if item.photoUpdatedAt != nil { await removeStoredPhoto(of: item, client: client) }
+            } else if item.photoCachedAt != nil || ItemPhotos.hasLocalFile(item) {
+                ItemPhotos.removeLocal(item)
+                item.photoCachedAt = nil
+                persist()
+            }
+            return
+        }
+        let hasFile = ItemPhotos.hasLocalFile(item)
+        if hasFile, managesPhoto(of: item), item.photoUploadPending || item.photoUpdatedAt == nil {
+            await uploadPhoto(of: item, client: client)
+        } else if let stamp = item.photoUpdatedAt, item.photoPath != nil,
+                  !hasFile || !Self.sameStamp(item.photoCachedAt, stamp) {
+            await downloadPhoto(of: item, stamp: stamp, client: client)
+        }
+    }
+
+    private func uploadPhoto(of item: Item, client: SupabaseClient) async {
+        let path = FileStore.itemPhotoStoragePath(roomId: item.roomId, itemId: item.id)
+        let fileURL = ItemPhotos.localURL(item)
+        let modified = (try? FileManager.default.attributesOfItem(atPath: fileURL.path(percentEncoded: false))[.modificationDate]) as? Date
+        guard let data = ItemPhotos.uploadData(item) else { return }
+        if !item.photoUploadPending { item.photoUploadPending = true; persist() }   // backfill: say so until it's up
+        do {
+            try await client.storage.from("rooms").upload(path, data: data,
+                                                          options: FileOptions(contentType: "image/jpeg", upsert: true))
+            let stamp = Self.stamp()
+            try await client.from("items").update(ItemPhotoPatch(photoPath: path, photoUpdatedAt: stamp))
+                .eq("id", value: item.id.uuidString).retry(enabled: false).execute()
+            item.photoPath = path
+            item.photoUpdatedAt = stamp
+            item.photoCachedAt = stamp
+            // A newer photo saved while this one was uploading still needs to go.
+            let now = (try? FileManager.default.attributesOfItem(atPath: fileURL.path(percentEncoded: false))[.modificationDate]) as? Date
+            if now == modified { item.photoUploadPending = false }
+            persist()
+        } catch { report(error) }
+    }
+
+    private func downloadPhoto(of item: Item, stamp: Date, client: SupabaseClient) async {
+        guard let path = item.photoPath else { return }
+        itemPhotoLoads[item.id] = .loading
+        do {
+            let url = try await client.storage.from("rooms").createSignedURL(path: path, expiresIn: 60)
+            let (downloaded, response) = try await URLSession.shared.data(from: url)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  // Photos uploaded by an older build may still carry metadata; never keep it.
+                  let data = PhotoMetadata.stripped(downloaded), UIImage(data: data) != nil,
+                  ItemPhotos.write(data, for: item) else { throw URLError(.cannotDecodeContentData) }
+            item.photoCachedAt = stamp
+            persist()
+            itemPhotoLoads[item.id] = nil
+        } catch {
+            // Shown as the item's icon; tried again on the next refresh, or when the item changes.
+            print("Item photo not available:", error)
+            itemPhotoLoads[item.id] = .failed
+        }
+    }
+
+    /// The item was deleted: its photo leaves Storage too. Kept on this phone, so "Undo" can put it back.
+    private func removeStoredPhoto(of item: Item, client: SupabaseClient) async {
+        let path = FileStore.itemPhotoStoragePath(roomId: item.roomId, itemId: item.id)
+        do {
+            _ = try await client.storage.from("rooms").remove(paths: [path])
+            try await client.from("items").update(ItemPhotoPatch(photoPath: item.photoPath, photoUpdatedAt: nil))
+                .eq("id", value: item.id.uuidString).retry(enabled: false).execute()
+            item.photoUpdatedAt = nil
+            item.photoCachedAt = nil
+            persist()
+        } catch { report(error) }
+    }
+
+    /// Now, to the millisecond: what survives the trip through Postgres and back.
+    private static func stamp() -> Date {
+        Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 * 1000).rounded() / 1000)
+    }
+
+    private static func sameStamp(_ a: Date?, _ b: Date) -> Bool {
+        guard let a else { return false }
+        return abs(a.timeIntervalSince(b)) < 0.002
+    }
+
     // MARK: - Upload
+
+    /// A room's first insert, while it runs. Everything else that needs the room on the server
+    /// (another save, its items, its photos) waits for this one instead of inserting it again.
+    private var roomInserts: [UUID: Task<Void, Never>] = [:]
 
     private func upload(_ room: Room) async {
         guard let client = Backend.client, isSignedIn, room.role(of: userId) == .host else { return }
+        if !room.existsRemotely {
+            if let running = roomInserts[room.id] {
+                await running.value
+            } else {
+                let task = Task { await insert(room, client: client) }
+                roomInserts[room.id] = task
+                await task.value
+                roomInserts[room.id] = nil
+            }
+            // Changes made while it was being inserted still need to go, as an update.
+            guard room.existsRemotely, room.needsUpload else { return }
+        }
         let stamp = room.updatedAt
         do {
-            if room.existsRemotely {
-                try await client.from("rooms").update(RoomPatchDTO(room)).eq("id", value: room.id.uuidString).retry(enabled: false).execute()
-            } else {
-                do {
-                    try await client.from("rooms").insert(RoomDTO(room), returning: .minimal).retry(enabled: false).execute()
-                } catch let error as PostgrestError where error.code == "23505" {
-                    room.code = RoomCode.make()   // code already taken; try once more with a new one
-                    try await client.from("rooms").insert(RoomDTO(room), returning: .minimal).retry(enabled: false).execute()
-                }
-                room.existsRemotely = true
-            }
+            try await client.from("rooms").update(RoomPatchDTO(room)).eq("id", value: room.id.uuidString).retry(enabled: false).execute()
             if room.updatedAt == stamp { room.needsUpload = false }
             persist()
         } catch { report(error) }
+    }
+
+    private func insert(_ room: Room, client: SupabaseClient) async {
+        let stamp = room.updatedAt
+        do {
+            do {
+                try await client.from("rooms").insert(RoomDTO(room), returning: .minimal).retry(enabled: false).execute()
+            } catch let error as PostgrestError where error.code == "23505" {
+                room.code = RoomCode.make()   // code already taken; try once more with a new one
+                try await client.from("rooms").insert(RoomDTO(room), returning: .minimal).retry(enabled: false).execute()
+            }
+            room.existsRemotely = true
+            if room.updatedAt == stamp { room.needsUpload = false }
+            persist()
+        } catch { report(error); return }
+        // Photos saved before the room reached the server were turned away by the storage policies
+        // (they check the room's members); send them now.
+        for index in 0..<room.photoCount { await uploadPhoto(roomId: room.id, index: index) }
     }
 
     private func upload(_ item: Item) async {
@@ -396,7 +531,9 @@ final class SyncEngine {
             try await client.from("items").upsert(ItemDTO(item), returning: .minimal).retry(enabled: false).execute()
             if item.updatedAt == stamp { item.needsUpload = false }
             persist()
-        } catch { report(error) }
+        } catch { report(error); return }
+        // The row exists now, so its photo can follow (the storage policies check the item).
+        await syncPhoto(of: item)
     }
 
     private func upload(_ design: Design) async {
@@ -432,6 +569,10 @@ final class SyncEngine {
             for index in 0..<room.photoCount { await uploadPhoto(roomId: room.id, index: index) }
         }
         for item in fetchAll(Item.self) where item.needsUpload { await upload(item) }
+        // Item photos that never reached Storage (offline, or saved by a build that didn't upload
+        // them: the one-time backfill for existing rooms), and photos still to download or remove.
+        let settled = fetchAll(Item.self).filter { !$0.needsUpload }
+        Task { for item in settled { await syncPhoto(of: item) } }
         for design in fetchAll(Design.self) where design.needsUpload { await upload(design) }
         for p in fetchAll(DesignPlacement.self) where p.needsUpload { await upload(p) }
         for room in fetchAll(Room.self) where room.archiveNeedsUpload { await uploadArchive(room) }
@@ -473,7 +614,12 @@ final class SyncEngine {
         designs.forEach { applyDesign($0) }
         placements.forEach { applyPlacement($0) }
         persist()
-        if let room = fetch(Room.self, id: roomId) { await downloadMissingPhotos(of: room) }
+        if let room = fetch(Room.self, id: roomId) {
+            await downloadMissingPhotos(of: room)
+            // In the background, so opening a room (and Realtime) doesn't wait for every photo.
+            let items = room.items.filter { !$0.needsUpload }
+            Task { for item in items { await syncPhoto(of: item) } }
+        }
     }
 
     // MARK: - Realtime
@@ -509,7 +655,11 @@ final class SyncEngine {
             },
             Task { [weak self] in
                 for await action in itemChanges {
-                    if let dto: ItemDTO = Self.record(action) { self?.applyItem(dto, announce: true); self?.persist() }
+                    if let dto: ItemDTO = Self.record(action) {
+                        self?.applyItem(dto, announce: true)
+                        self?.persist()
+                        if let self, let item = self.fetch(Item.self, id: dto.id) { await self.syncPhoto(of: item) }
+                    }
                 }
             },
             Task { [weak self] in
@@ -672,6 +822,12 @@ enum PendingRoomDeletions {
     static func remove(_ id: UUID) {
         UserDefaults.standard.set(all.filter { $0 != id }.map(\.uuidString), forKey: key)
     }
+}
+
+/// The photo columns of an item, written only once the file is in Storage (or gone from it).
+private struct ItemPhotoPatch: Encodable {
+    @NullCodable var photoPath: String?
+    @NullCodable var photoUpdatedAt: Date?
 }
 
 private struct ArchiveParams: Encodable {

@@ -112,10 +112,7 @@ struct RootView: View {
         }
         .sheet(isPresented: $router.showAddRoom) { AddRoomSheet() }
         .fullScreenCover(isPresented: $router.showNewRoom) {
-            NewRoomFlow { room, invite in
-                if invite { pendingInvite = room.id }
-                router.openRoom(room.id)
-            }
+            NewRoomFlow { room in router.openRoom(room.id) }
         }
         .sheet(item: $router.joinRequest) { request in
             JoinRoomSheet(initialCode: request.code) { roomId in router.openRoom(roomId) }
@@ -147,14 +144,10 @@ struct RootView: View {
         } message: {
             Text(sync.photoSaveError ?? "")
         }
-        .environment(\.pendingInvite, $pendingInvite)
         // Reduce Motion: sheets, full-screen covers and pushes appear in place instead of sliding.
         // (Explicit fades from `withMotion(fade: true)` still run; implicit slides don't.)
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
     }
-
-    /// A room just created with "Invite someone": its People screen opens the invite sheet once.
-    @State private var pendingInvite: UUID?
 }
 
 /// One room: Items and Room plan, each with its own navigation stack.
@@ -162,7 +155,6 @@ struct RoomView: View {
     let room: Room
     @Environment(SyncEngine.self) private var sync
     @Environment(Router.self) private var router
-    @Environment(\.pendingInvite) private var pendingInvite
     @State private var session = RoomSession()
     @Query private var items: [Item]
     /// Height of the floating tab bar, measured.
@@ -229,28 +221,12 @@ struct RoomView: View {
             if DemoData.asGuest { session.previewAsGuest = true }
             #endif
             keepTabVisible()
-            if pendingInvite.wrappedValue == room.id {
-                pendingInvite.wrappedValue = nil
-                session.showInviteOnPeople = true
-                router.roomTab = .people
-            }
         }
     }
 
     /// If the tab on screen belongs to a goal that's off, go to the room's first goal instead.
     private func keepTabVisible() {
         if !tabs.contains(router.roomTab) { router.roomTab = RoomTab.start(for: room) }
-    }
-}
-
-private struct PendingInviteKey: EnvironmentKey {
-    static let defaultValue: Binding<UUID?> = .constant(nil)
-}
-
-extension EnvironmentValues {
-    var pendingInvite: Binding<UUID?> {
-        get { self[PendingInviteKey.self] }
-        set { self[PendingInviteKey.self] = newValue }
     }
 }
 

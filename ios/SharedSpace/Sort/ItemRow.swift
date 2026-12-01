@@ -53,7 +53,7 @@ struct ItemRow: View {
         } else if item.askBy == me, let to = item.askTo {
             parts.append("asked \(room.name(of: to))")
         } else if let owner = item.owner.role, owner != me {
-            parts.append("waiting for \(room.name(of: owner))")
+            parts.append(SortRules.waitingText(for: owner, room: room).lowercased())
         }
         if !item.isDecided, let s = item.suggestion, let by = item.suggestedBy, by != me {
             parts.append("\(room.name(of: by)) suggests \(s.shortLabel.lowercased())")
@@ -61,6 +61,7 @@ struct ItemRow: View {
         if let owner = SortRules.ownerLabel(item, room: room, me: me), item.isDecided || item.owner == .shared {
             parts.append(owner)
         }
+        if item.photoNotUploaded { parts.append(Item.photoNotUploadedText.lowercased()) }
         return parts.joined(separator: ", ")
     }
 
@@ -79,7 +80,7 @@ struct ItemRow: View {
         } else if item.askBy == me, let to = item.askTo {
             Text("Asked \(room.name(of: to))").textRole(.secondary)
         } else if let owner = item.owner.role, owner != me {
-            Label("Waiting for \(room.name(of: owner))", systemImage: ItemStatus.undecided.icon).textRole(.secondary)
+            Label(SortRules.waitingText(for: owner, room: room), systemImage: ItemStatus.undecided.icon).textRole(.secondary)
         } else {
             Label("Undecided", systemImage: ItemStatus.undecided.icon).textRole(.secondary)
         }
@@ -88,6 +89,9 @@ struct ItemRow: View {
         }
         if let owner = SortRules.ownerLabel(item, room: room, me: me), item.isDecided || item.owner == .shared {
             AppTag(kind: .neutral, text: owner)
+        }
+        if item.photoNotUploaded {
+            Label(Item.photoNotUploadedText, systemImage: "icloud.slash").textRole(.secondary)
         }
     }
 
