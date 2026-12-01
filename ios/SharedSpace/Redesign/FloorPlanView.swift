@@ -20,6 +20,8 @@ struct FloorPlanView: View {
     var onSelectZone: ((Int?) -> Void)?
     /// Called when a placed piece is dropped somewhere new (centre, in cm).
     var onMovePiece: ((UUID, Double, Double) -> Void)?
+    /// What can be dragged; nil = only pieces placed in the plan.
+    var movableIds: Set<UUID>? = nil
 
     @State private var drag: (id: UUID, dx: Double, dz: Double, x: Double, z: Double, moved: Bool)?
 
@@ -162,7 +164,8 @@ struct FloorPlanView: View {
                 let p = map.cm(value.location)
                 if drag == nil {
                     let start = map.cm(value.startLocation)
-                    guard let hit = hit(start, scale: map.scale), hit.style == .newPiece, onMovePiece != nil else {
+                    guard let hit = hit(start, scale: map.scale), movableIds?.contains(hit.id) ?? (hit.style == .newPiece),
+                          onMovePiece != nil else {
                         drag = (UUID(), 0, 0, 0, 0, false)   // a tap or a pan that isn't on a piece
                         return
                     }

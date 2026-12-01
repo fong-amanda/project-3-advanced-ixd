@@ -36,6 +36,7 @@ struct ShapeEditor: View {
 
             FlowLayout(spacing: Space.s) {
                 AppChip(title: "+ Door", isSelected: false) { addOpening(.door) }
+                AppChip(title: "+ Closet", isSelected: false) { addOpening(.closet) }
                 AppChip(title: "+ Window", isSelected: false) { addOpening(.window) }
             }
             if let id = selectedOpening, let o = shape.openings.first(where: { $0.id == id }) { openingControls(o) }
@@ -49,7 +50,7 @@ struct ShapeEditor: View {
             if shape.selfIntersects {
                 NoteBar(text: "Two walls cross. Move a corner so the walls don’t cross.", symbol: "exclamationmark.triangle", tone: .warning)
             } else {
-                Text("Drag corners, the door and the window. Tap + on a wall to add a corner.").textRole(.hint)
+                Text("Drag corners, doors, closets and windows. Tap + on a wall to add a corner. Tap a door to change it to a closet or window.").textRole(.hint)
             }
         }
     }
@@ -109,7 +110,7 @@ struct ShapeEditor: View {
                 .onEnded { value in ended(value, t) })
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Room shape, \(shape.corners.count) corners, \(shape.openings.count) doors and windows")
+        .accessibilityLabel("Room shape, \(shape.corners.count) corners, \(shape.openings.count) doors, closets and windows")
         .accessibilityChildren {
             ForEach(Array(shape.corners.indices), id: \.self) { i in
                 Rectangle()
@@ -119,7 +120,7 @@ struct ShapeEditor: View {
             }
             ForEach(shape.openings) { o in
                 Rectangle()
-                    .accessibilityLabel(o.kind == .door ? "Door" : "Window")
+                    .accessibilityLabel(o.kind.label)
                     .accessibilityAddTraits(o.id == selectedOpening ? [.isButton, .isSelected] : .isButton)
                     .accessibilityAction { selectedOpening = o.id; selectedCorner = nil }
             }
@@ -179,7 +180,7 @@ struct ShapeEditor: View {
     private func addOpening(_ kind: RoomShape.Opening.Kind) {
         let spot = shape.bestEdgeForNewOpening()
         let o = RoomShape.Opening(kind: kind, edge: spot.edge, position: spot.position,
-                                  width: kind == .door ? RoomShape.defaultDoorWidth : RoomShape.defaultWindowWidth)
+                                  width: kind.isDoorLike ? RoomShape.defaultDoorWidth : RoomShape.defaultWindowWidth)
         shape.openings.append(o)
         selectedOpening = o.id
         selectedCorner = nil
@@ -187,9 +188,19 @@ struct ShapeEditor: View {
 
     private func openingControls(_ o: RoomShape.Opening) -> some View {
         let k = shape.openings.firstIndex { $0.id == o.id }!
-        let range = o.kind == .door ? RoomShape.doorWidthRange : RoomShape.windowWidthRange
+        let range = switch o.kind {
+        case .door: RoomShape.doorWidthRange
+        case .closet: RoomShape.closetWidthRange
+        case .window: RoomShape.windowWidthRange
+        }
         return VStack(alignment: .leading, spacing: Space.s) {
-            SectionLabel(o.kind == .door ? "Door" : "Window")
+            SectionLabel(o.kind.label)
+            // The scan can't tell a closet from a door: say what it really is.
+            FlowLayout(spacing: Space.s) {
+                ForEach(RoomShape.Opening.Kind.allCases, id: \.self) { kind in
+                    AppChip(title: kind.label, isSelected: o.kind == kind) { shape.openings[k].kind = kind }
+                }
+            }
             if o.kind == .door {
                 FlowLayout(spacing: Space.s) {
                     AppChip(title: o.swingsIn ? "Swings in" : "Swings out", isSelected: false) { shape.openings[k].swingsIn.toggle() }
@@ -199,7 +210,7 @@ struct ShapeEditor: View {
             LengthStepper(label: "Width", value: Binding(get: { shape.openings[k].width },
                                                          set: { shape.openings[k].width = $0 }),
                           range: range, units: units)
-            Button("Remove \(o.kind == .door ? "door" : "window")", role: .destructive) {
+            Button("Remove \(o.kind.label.lowercased())", role: .destructive) {
                 shape.openings.remove(at: k)
                 selectedOpening = nil
             }
@@ -259,7 +270,7 @@ struct ShapeEditorSheet: View {
                 .pagePadding()
             }
             .appSheet()
-            .appNavigation("Walls, door & windows")
+            .appNavigation("Walls, doors & windows")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

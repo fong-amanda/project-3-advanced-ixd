@@ -25,11 +25,36 @@ struct ItemThumb: View {
     }
 
     private var image: UIImage? {
-        if item.photoPath != nil, let own = UIImage(contentsOfFile: FileStore.itemPhotoURL(roomId: item.roomId, itemId: item.id).path(percentEncoded: false)) {
-            return own
-        }
+        if let own = ItemPhotos.image(of: item) { return own }
         guard let x = item.pinX, let y = item.pinY else { return nil }
         return PhotoCrops.crop(roomId: item.roomId, photo: item.pinPhoto, at: CGPoint(x: x, y: y), revision: sync.photoRevision)
+    }
+}
+
+/// A thing's own picture (cut from the camera during the LiDAR scan), kept on this phone in
+/// Rooms/<room>/items/<item>.jpg. Scanned things get one so people can tell which table is which.
+@MainActor
+enum ItemPhotos {
+    private static let cache = NSCache<NSString, UIImage>()
+
+    static func image(of item: Item) -> UIImage? {
+        guard item.photoPath != nil else { return nil }
+        let key = item.id.uuidString as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let image = UIImage(contentsOfFile: FileStore.itemPhotoURL(roomId: item.roomId, itemId: item.id).path(percentEncoded: false))
+        else { return nil }
+        cache.setObject(image, forKey: key)
+        return image
+    }
+
+    /// Saves the picture (no metadata, at most 800 px) and records it on the item. Call before saving the item.
+    static func save(_ image: UIImage, for item: Item) {
+        guard let jpeg = image.jpegForUpload(maxSide: 800) else { return }
+        do {
+            try jpeg.write(to: FileStore.itemPhotoURL(roomId: item.roomId, itemId: item.id), options: [.atomic, .completeFileProtection])
+            cache.removeObject(forKey: item.id.uuidString as NSString)
+            item.photoPath = "\(item.roomId.uuidString.lowercased())/items/\(item.id.uuidString.lowercased()).jpg"
+        } catch {}
     }
 }
 

@@ -1,18 +1,30 @@
 import ARKit
+import CoreImage
 import Foundation
 import RoomPlan
 import simd
+import UIKit
 
 /// What a RoomPlan scan gives the app, already in room coordinates (cm, x right, z toward the
 /// front, measured from the back-left corner; the longest wall runs along x).
 struct ScanResult {
     struct Object: Identifiable {
         let id: UUID           // RoomPlan's identifier, kept as Item.scanObjectId
-        let category: ItemCategory
-        let name: String
+        var category: ItemCategory
+        var name: String
         let w: Double, d: Double, h: Double
         let x: Double, z: Double
         let yawDeg: Double
+        /// A picture of this thing, cut from the camera while scanning, so people can tell which
+        /// table is which. nil when no camera frame showed it well.
+        var photo: UIImage? = nil
+    }
+
+    /// Something the scan missed, added by hand while checking the scan.
+    struct Added: Identifiable {
+        let id = UUID()
+        var name: String
+        var category: ItemCategory
     }
 
     var shape: RoomShape
@@ -22,6 +34,8 @@ struct ScanResult {
     var frame: RoomFrame?
     /// ARKit's map of the room from the end of the scan (stays on this phone).
     var worldMap: ARWorldMap?
+    /// Things added by hand on "Check the scan".
+    var added: [Added] = []
 }
 
 enum ScanImporter {
@@ -135,4 +149,138 @@ enum ScanImporter {
 private extension SIMD2 where Scalar == Float {
     /// To Double precision.
     var d: SIMD2<Double> { SIMD2<Double>(Double(x), Double(y)) }
+}
+
+
+// MARK: - Pictures of what the scan found
+
+/// Keeps a small set of camera frames while scanning (as JPEGs, on this phone only), then cuts a
+/// picture of each thing RoomPlan found out of the frame that shows it best. RoomPlan's objects
+/// are in the same world space as the AR session's camera, so each object's box can be projected
+/// into each frame.
+final class ScanSnapshots: @unchecked Sendable {
+    private struct Frame {
+        let jpeg: Data
+        /// Camera pose (camera → world) and intrinsics, for the full-size image.
+        let transform: simd_float4x4
+        let intrinsics: simd_float3x3
+        let resolution: CGSize
+        /// The JPEG is the image scaled by this much.
+        let scale: CGFloat
+    }
+
+    private let queue = DispatchQueue(label: "scan-snapshots", qos: .utility)
+    private let context = CIContext(options: [.useSoftwareRenderer: false])
+    private var frames: [Frame] = []
+    private let lock = NSLock()
+    private var busy = false
+    private var tick = 0
+    /// Take every n-th offered frame; doubles each time the buffer fills, so the whole scan is covered.
+    private var every = 1
+
+    private static let maxFrames = 40
+    private static let maxSide: CGFloat = 1280
+
+    /// Offer the current camera frame (called a couple of times a second while scanning).
+    /// Only the pixels needed are kept; the ARFrame itself is never held on to.
+    func offer(_ frame: ARFrame) {
+        guard case .normal = frame.camera.trackingState else { return }
+        lock.lock()
+        tick += 1
+        let take = !busy && tick % every == 0
+        if take { busy = true }
+        lock.unlock()
+        guard take else { return }
+        let image = CIImage(cvPixelBuffer: frame.capturedImage)
+        let camera = frame.camera
+        let transform = camera.transform, intrinsics = camera.intrinsics, resolution = camera.imageResolution
+        queue.async { [self] in
+            defer { lock.lock(); busy = false; lock.unlock() }
+            let scale = min(1, Self.maxSide / max(resolution.width, resolution.height))
+            let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let jpeg = context.jpegRepresentation(of: scaled, colorSpace: space,
+                                                        options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.7])
+            else { return }
+            frames.append(Frame(jpeg: jpeg, transform: transform, intrinsics: intrinsics, resolution: resolution, scale: scale))
+            if frames.count >= Self.maxFrames {
+                frames = frames.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)
+                lock.lock(); every *= 2; lock.unlock()
+            }
+        }
+    }
+
+    /// A picture of each object, by RoomPlan identifier. Runs off the main thread.
+    func pictures(for objects: [CapturedRoom.Object]) async -> [UUID: UIImage] {
+        let boxes = objects.map { (id: $0.identifier, transform: $0.transform, size: $0.dimensions) }
+        return await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                var result: [UUID: UIImage] = [:]
+                var decoded: [Int: CGImage] = [:]
+                for box in boxes {
+                    guard let (index, rect) = bestFrame(for: box.transform, size: box.size) else { continue }
+                    let frame = frames[index]
+                    if decoded[index] == nil,
+                       let source = CGImageSourceCreateWithData(frame.jpeg as CFData, nil),
+                       let cg = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                        decoded[index] = cg
+                    }
+                    guard let cg = decoded[index] else { continue }
+                    let r = CGRect(x: rect.minX * frame.scale, y: rect.minY * frame.scale,
+                                   width: rect.width * frame.scale, height: rect.height * frame.scale).integral
+                        .intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+                    guard r.width > 8, r.height > 8, let cut = cg.cropping(to: r) else { continue }
+                    // Camera images are landscape; the phone was held upright while scanning.
+                    result[box.id] = UIImage(cgImage: cut, scale: 1, orientation: .right).normalisedUp(maxSide: 640)
+                }
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    func clear() { queue.async { [self] in frames.removeAll() } }
+
+    /// The frame that shows a box best (mostly in view, big, near the middle), and the box's
+    /// outline in that frame's full-size pixels, with a margin around it.
+    private func bestFrame(for transform: simd_float4x4, size: simd_float3) -> (Int, CGRect)? {
+        var corners: [SIMD4<Float>] = []
+        for sx in [-0.5, 0.5] as [Float] { for sy in [-0.5, 0.5] as [Float] { for sz in [-0.5, 0.5] as [Float] {
+            corners.append(transform * SIMD4(size.x * sx, size.y * sy, size.z * sz, 1))
+        } } }
+        var best: (index: Int, rect: CGRect, score: Double)?
+        for (i, f) in frames.enumerated() {
+            let toCamera = f.transform.inverse
+            let W = Double(f.resolution.width), H = Double(f.resolution.height)
+            let fx = Double(f.intrinsics.columns.0.x), fy = Double(f.intrinsics.columns.1.y)
+            let cx = Double(f.intrinsics.columns.2.x), cy = Double(f.intrinsics.columns.2.y)
+            var us: [Double] = [], vs: [Double] = []
+            var behind = false
+            for c in corners {
+                let p = toCamera * c
+                // The camera looks down −z; anything at or behind it can't be pictured.
+                guard p.z < -0.15 else { behind = true; break }
+                us.append(fx * Double(p.x / -p.z) + cx)
+                vs.append(fy * Double(-p.y / -p.z) + cy)
+            }
+            guard !behind, let u0 = us.min(), let u1 = us.max(), let v0 = vs.min(), let v1 = vs.max() else { continue }
+            let box = CGRect(x: u0, y: v0, width: u1 - u0, height: v1 - v0)
+            let clipped = box.intersection(CGRect(x: 0, y: 0, width: W, height: H))
+            guard !clipped.isNull, box.width > 0, box.height > 0 else { continue }
+            let visible = Double(clipped.width * clipped.height / (box.width * box.height))
+            let share = Double(clipped.width * clipped.height) / (W * H)
+            guard visible > 0.55, share > 0.015 else { continue }
+            let off = hypot(Double(clipped.midX) / W - 0.5, Double(clipped.midY) / H - 0.5)
+            let score = visible * 2 + min(share, 0.4) * 3 - off
+            if best == nil || score > best!.score {
+                // A little room around it, and never a sliver.
+                let pad = max(clipped.width, clipped.height) * 0.15
+                var r = clipped.insetBy(dx: -pad, dy: -pad)
+                let minSide = min(W, H) * 0.2
+                if r.width < minSide { r = r.insetBy(dx: -(minSide - r.width) / 2, dy: 0) }
+                if r.height < minSide { r = r.insetBy(dx: 0, dy: -(minSide - r.height) / 2) }
+                best = (i, r.intersection(CGRect(x: 0, y: 0, width: W, height: H)), score)
+            }
+        }
+        return best.map { ($0.index, $0.rect) }
+    }
 }

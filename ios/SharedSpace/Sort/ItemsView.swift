@@ -196,6 +196,23 @@ struct ItemsView: View {
                             .listRowBackground(Color.clear)
                     }
                 }
+                // Same as the "Everything's decided" sheet's button, for when that sheet was closed.
+                if !relevant.isEmpty && openCount == 0 && !selecting {
+                    Section {
+                        VStack(spacing: Space.s) {
+                            Text("Everything’s decided. Things you’re keeping stay in the room; the rest are taken out of it.")
+                                .textRole(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button { router.roomTab = room.planEnabled ? .plan : .room } label: {
+                                Label("See the room", systemImage: "cube")
+                            }
+                            .buttonStyle(.app)
+                        }
+                        .padding(.vertical, Space.s)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                    }
+                }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)

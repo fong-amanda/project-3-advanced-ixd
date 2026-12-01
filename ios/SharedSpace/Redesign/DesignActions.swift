@@ -87,6 +87,23 @@ enum DesignActions {
         sync.save(placement)
     }
 
+    /// Moves (and turns) a thing that's already in the room, in this plan only: the thing itself
+    /// stays where it is in Sort and in "Current room" until it's moved for real.
+    static func placeItem(_ item: Item, in design: Design, x: Double, z: Double, yawDeg: Double, sync: SyncEngine) {
+        if let p = design.livePlacements.first(where: { $0.itemId == item.id }) {
+            p.xCm = x
+            p.zCm = z
+            p.yawDeg = yawDeg
+            p.hidden = false
+            sync.save(p)
+        } else {
+            let p = DesignPlacement(design: design, itemId: item.id, xCm: x, zCm: z, yawDeg: yawDeg)
+            sync.insert(p)
+            sync.save(p)
+        }
+        touch(design, sync: sync)
+    }
+
     static func remove(_ placement: DesignPlacement, sync: SyncEngine) {
         placement.deletedAt = .now
         sync.save(placement)

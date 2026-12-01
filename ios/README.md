@@ -59,3 +59,23 @@ You'll need a Mac with **Xcode 16** or later (free from the App Store; open it o
 
 9. Ethical Audit: 9 distinct text color pairs below 4.5:1(ex. gray size text on green background), most controls under 44 px, animation ran with reduce motion 
 -  All screens pass AA in light and dark mode except disabled buttons; controls are at least 44px except the numbered photo pins, which keep a small look with a 44px tap area; reduce motion stops CSS animation and the 3D camera movement
+10. People couldn't tell scanned things apart ("which table is which?") or fix the scan
+-  "Check the scan" numbers each thing on the plan and in the list, with a photo the camera took of it during the scan. Things can be renamed, changed to another kind, removed, or added by hand. The photo stays with the item in Sort.
+
+11. The scan read a closet as a door
+-  Doors, closets and windows are listed after a scan and each can be switched (or removed). Closets are also in "Walls, doors & windows" and draw as folding doors.
+
+12. The photo step repeated what the LiDAR scan already did
+-  Scanned rooms skip it; rooms drawn by hand get a clearer explanation of why the photo is needed.
+
+13. After closing "Everything's decided" there was no way to the room
+-  "See the room" is now also at the bottom of the Sort list once everything is decided.
+
+14. Things marked to leave still showed in the room
+-  They're hidden in every view, including "Current room"; "Show them" brings them back as outlines.
+
+15. Furniture: tabs, search, pictures, fit
+-  Tabs start with what the planned use needs (a home office starts with Desks), with a search box. Every piece has a picture (drawn from its 3D model, or a real photo if `<id>.jpg` is added to Resources/Furniture), a 3D view to turn around, and a link to the real product. Only pieces that fit in the room are shown; the fit filter is now "Where should it fit?" with plain explanations.
+
+16. Furniture already in the room couldn't be moved, and looked like boxes
+-  Kept things can be dragged in the floor plan and 3D (saved in Proposed layout; "Put it back" undoes it). In 3D they're drawn as a bed, desk, chair, shelf and so on.

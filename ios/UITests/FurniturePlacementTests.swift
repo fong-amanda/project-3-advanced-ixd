@@ -14,11 +14,11 @@ final class FurniturePlacementTests: XCTestCase {
         XCTAssertTrue(app.buttons["Redesign"].waitForExistence(timeout: 15))
 
         // 1. Place the first catalogue piece.
-        let place = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Place '")).firstMatch
+        let place = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Add ' AND label ENDSWITH ' to the plan'")).firstMatch
         var tries = 0
         while !place.isHittable && tries < 12 { app.swipeUp(); tries += 1 }
         XCTAssertTrue(place.exists, "no catalogue piece to place")
-        let pieceName = place.label.replacingOccurrences(of: "Place ", with: "").components(separatedBy: ",").first ?? ""
+        let pieceName = place.label.replacingOccurrences(of: "Add ", with: "").replacingOccurrences(of: " to the plan", with: "")
         place.tap()
         let banner = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Added '")).firstMatch
         XCTAssertTrue(banner.waitForExistence(timeout: 3), "no “Added …” banner")
