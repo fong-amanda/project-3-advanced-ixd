@@ -56,6 +56,20 @@ enum ShapeDrawing {
             if o.kind == .window {
                 c.stroke(gap, with: .color(.tintSlate), lineWidth: Stroke.heavy * 2.4)
                 c.stroke(gap, with: .color(.send), lineWidth: Stroke.hairline)
+            } else if o.kind == .closet {
+                // Closet: a gap with folding (bifold) doors drawn as a zigzag just inside the wall.
+                c.stroke(gap, with: .color(.surface), lineWidth: Stroke.heavy * 2.4)
+                let n = shape.inwardNormal(p.edge)
+                let depth = min(18.0, p.width / 4)
+                var fold = Path()
+                let steps = 4
+                for i in 0...steps {
+                    let f = Double(i) / Double(steps)
+                    let out = i % 2 == 1 ? depth : 0
+                    let q = t.point(a.x + (b.x - a.x) * f + n.x * out, a.z + (b.z - a.z) * f + n.z * out)
+                    if i == 0 { fold.move(to: q) } else { fold.addLine(to: q) }
+                }
+                c.stroke(fold, with: .color(.iconNeutral), style: StrokeStyle(lineWidth: Stroke.bold, lineCap: .round, lineJoin: .round))
             } else {
                 c.stroke(gap, with: .color(.surface), lineWidth: Stroke.heavy * 2.4)
                 let n = shape.inwardNormal(p.edge)
@@ -78,7 +92,7 @@ enum ShapeDrawing {
                 let center = t.point(p.center.x, p.center.z)
                 let r = on ? Size.tick / 2.4 : Size.tick / 3
                 let dot = Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-                c.fill(dot, with: .color(o.kind == .door ? .iconNeutral : .send))
+                c.fill(dot, with: .color(o.kind == .window ? .send : .iconNeutral))
                 c.stroke(dot, with: .color(on ? .textPrimary : .surface), lineWidth: Stroke.bold)
             }
         }

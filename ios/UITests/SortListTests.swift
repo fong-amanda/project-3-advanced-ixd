@@ -195,7 +195,7 @@ final class SortListTests: XCTestCase {
         app.launchArguments = ["-demoReset", "-demoRoom", "-demoTab", "plan", "-demo3D", "-forceLight"]
         app.launch()
         sleep(3)
-        let loveseat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Place Midtown loveseat'")).firstMatch
+        let loveseat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Add Midtown loveseat'")).firstMatch
         var tries = 0
         while !(loveseat.exists && loveseat.isHittable) && tries < 12 {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.8))

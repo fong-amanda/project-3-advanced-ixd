@@ -41,20 +41,42 @@ struct CatalogPiece: Identifiable, Hashable {
     var isFlat: Bool { kind.isFlat }
 
     enum Category: String, CaseIterable, Hashable {
-        case all, existing, custom, beds, seating, storage, tables, lighting, decor
+        /// "For your home office": the kinds of furniture that room usually needs (see `suggested(for:)`).
+        case suggested
+        case all, existing, custom, beds, seating, desks, storage, tables, lighting, decor
 
         var label: String {
             switch self {
+            case .suggested: "Suggested"
             case .all: "Everything"
             case .existing: "Already here"
             case .custom: "Your own"
             case .beds: "Beds"
             case .seating: "Seating"
+            case .desks: "Desks"
             case .storage: "Storage"
-            case .tables: "Tables & desks"
+            case .tables: "Tables"
             case .lighting: "Lighting"
             case .decor: "Rugs & decor"
             }
+        }
+
+        /// The furniture kinds, in the order they're offered when the room's planned use doesn't say.
+        static let furniture: [Category] = [.beds, .seating, .desks, .storage, .tables, .lighting, .decor]
+
+        /// What a room planned as `use` ("Home office", "Guest room", or anything typed) usually
+        /// needs, most important first. Empty when the use doesn't say.
+        static func suggested(for use: String) -> [Category] {
+            let u = use.lowercased()
+            func has(_ words: String...) -> Bool { words.contains { u.contains($0) } }
+            if has("office", "study", "work", "desk", "studio", "library") { return [.desks, .seating, .storage, .lighting] }
+            if has("guest", "bed", "nursery", "kid", "child") { return [.beds, .storage, .tables, .lighting] }
+            if has("living", "lounge", "den", "family", "tv", "media", "sitting") { return [.seating, .tables, .storage, .lighting, .decor] }
+            if has("gym", "exercise", "workout", "yoga") { return [.decor, .storage, .seating] }
+            if has("dining", "kitchen") { return [.tables, .seating, .storage, .lighting] }
+            if has("craft", "hobby", "sewing", "art", "music") { return [.desks, .tables, .storage, .seating, .lighting] }
+            if has("storage", "box") { return [.storage] }
+            return []
         }
     }
 }
@@ -82,8 +104,8 @@ enum Catalogue {
         .init(id: "st4", category: .storage, kind: .bookshelf, name: "Open shelf, 4 tier", w: 80, d: 30, h: 150, price: 99, style: "Warm wood", colorHex: "#D9C4A2"),
         .init(id: "st5", category: .storage, kind: .nightstand, name: "Oak bedside table", w: 40, d: 35, h: 50, price: 89, style: "Warm wood", colorHex: "#C9A57B"),
         .init(id: "st6", category: .storage, kind: .nightstand, name: "Two-drawer bedside", w: 45, d: 38, h: 55, price: 119, style: "Soft modern", colorHex: "#AEB7B0"),
-        .init(id: "t1", category: .tables, kind: .desk, name: "Fold-down wall desk", w: 90, d: 45, h: 75, price: 149, style: "Light & airy", colorHex: "#E6DED0"),
-        .init(id: "t2", category: .tables, kind: .desk, name: "Oak writing desk", w: 120, d: 60, h: 75, price: 129, style: "Warm wood", colorHex: "#B8916A"),
+        .init(id: "t1", category: .desks, kind: .desk, name: "Fold-down wall desk", w: 90, d: 45, h: 75, price: 149, style: "Light & airy", colorHex: "#E6DED0"),
+        .init(id: "t2", category: .desks, kind: .desk, name: "Oak writing desk", w: 120, d: 60, h: 75, price: 129, style: "Warm wood", colorHex: "#B8916A"),
         .init(id: "c1", category: .seating, kind: .chair, name: "Mesh desk chair", w: 60, d: 60, h: 95, price: 89, style: "Soft modern", colorHex: "#3E4A45"),
         .init(id: "t3", category: .tables, kind: .sideTable, name: "Round side table", w: 45, d: 45, h: 55, price: 79, style: "Soft modern", colorHex: "#8C9590"),
         .init(id: "t4", category: .tables, kind: .table, name: "Narrow console table", w: 100, d: 35, h: 78, price: 189, style: "Warm wood", colorHex: "#A9845F"),
@@ -128,6 +150,56 @@ enum Catalogue {
 
 // MARK: - Fit
 
+/// The room's free floor on a 10 cm grid (outside the walls and under furniture that's staying
+/// counts as taken), to tell quickly whether a piece fits anywhere.
+struct FreeFloor {
+    private let cell = 10.0
+    private let cols: Int
+    private let rows: Int
+    /// Running totals of taken cells, (rows + 1) × (cols + 1), so any window is counted in O(1).
+    private let taken: [Int]
+    private let ceiling: Double
+
+    init(room: Room, obstacles: [FloorRect]) {
+        let W = Double(room.widthCm), L = Double(room.lengthCm)
+        let shape = room.shape
+        cols = max(1, Int((W / cell).rounded(.up)))
+        rows = max(1, Int((L / cell).rounded(.up)))
+        ceiling = Double(room.heightCm)
+        var sums = [Int](repeating: 0, count: (rows + 1) * (cols + 1))
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let cellRect = FloorRect(x: Double(c) * cell, z: Double(r) * cell, w: cell, d: cell)
+                let blocked = !shape.contains(x: cellRect.x + cell / 2, z: cellRect.z + cell / 2)
+                    || obstacles.contains { cellRect.overlaps($0, padding: 0.5) }
+                sums[(r + 1) * (cols + 1) + c + 1] = (blocked ? 1 : 0) + sums[r * (cols + 1) + c + 1]
+                    + sums[(r + 1) * (cols + 1) + c] - sums[r * (cols + 1) + c]
+            }
+        }
+        taken = sums
+    }
+
+    /// True when a w × d piece fits on free floor somewhere, either way round, and under the ceiling.
+    func fits(w: Double, d: Double, h: Double) -> Bool {
+        guard h <= ceiling else { return false }
+        return window(w, d) || window(d, w)
+    }
+
+    private func window(_ w: Double, _ d: Double) -> Bool {
+        // A little clearance, like placing does (4 cm from the walls).
+        let cw = Int(((w + 8) / cell).rounded(.up)), cd = Int(((d + 8) / cell).rounded(.up))
+        guard cw <= cols, cd <= rows else { return false }
+        let stride = cols + 1
+        for r in 0...(rows - cd) {
+            for c in 0...(cols - cw) {
+                let n = taken[(r + cd) * stride + c + cw] - taken[r * stride + c + cw] - taken[(r + cd) * stride + c] + taken[r * stride + c]
+                if n == 0 { return true }
+            }
+        }
+        return false
+    }
+}
+
 /// A space to check pieces against (a freed-up zone, or dimensions typed in).
 struct FitSpace: Equatable {
     var w: Double
@@ -163,6 +235,8 @@ struct FreeZone: Identifiable, Equatable {
     let id: Int
     let rect: FloorRect
     let label: String
+    /// What used to stand there ("Bed, Desk").
+    var freedBy: [String] = []
 }
 
 enum FreeZones {
@@ -192,7 +266,10 @@ enum FreeZones {
             }
             .sorted { $0.w * $0.d > $1.w * $1.d }
             .enumerated()
-            .map { FreeZone(id: $0, rect: $1, label: label(for: $1, W: W, L: L)) }
+            .map { i, r in
+                let leaving = items.filter { room.leaves($0) && !$0.category.isFlat && RoomGeometry.footprint(of: $0).overlaps(r) }
+                return FreeZone(id: i, rect: r, label: label(for: r, W: W, L: L), freedBy: leaving.map(\.name))
+            }
     }
 
     private static func label(for z: FloorRect, W: Double, L: Double) -> String {
@@ -226,8 +303,11 @@ enum FurnitureCatalog {
               let data = try? Data(contentsOf: url),
               let file = try? JSONDecoder().decode(File.self, from: data) else { return [] }
         return file.pieces.map { e in
-            CatalogPiece(id: e.id, category: CatalogPiece.Category(rawValue: e.category) ?? .decor,
-                         kind: ItemCategory(rawValue: e.kind) ?? .other, name: e.name,
+            let kind = ItemCategory(rawValue: e.kind) ?? .other
+            // Desks get their own tab (catalog.json files them with tables).
+            let category: CatalogPiece.Category = kind == .desk ? .desks : CatalogPiece.Category(rawValue: e.category) ?? .decor
+            return CatalogPiece(id: e.id, category: category,
+                         kind: kind, name: e.name,
                          w: e.widthCm, d: e.depthCm, h: e.heightCm, price: 0, style: e.style, colorHex: e.colorHex,
                          brand: e.brand, model: e.model,
                          credit: .init(source: e.source, sourceName: e.sourceName, author: e.author, license: e.license,

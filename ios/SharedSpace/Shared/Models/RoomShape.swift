@@ -12,7 +12,21 @@ struct RoomShape: Codable, Equatable, Sendable {
     }
 
     struct Opening: Codable, Equatable, Identifiable, Sendable {
-        enum Kind: String, Codable, Sendable { case door, window }
+        /// A closet is a door into a closet or built-in cupboard: drawn as folding doors, not a swing.
+        enum Kind: String, Codable, CaseIterable, Sendable {
+            case door, closet, window
+
+            var label: String {
+                switch self {
+                case .door: "Door"
+                case .closet: "Closet"
+                case .window: "Window"
+                }
+            }
+
+            /// Doors and closets sit at floor level and need clearance; windows don't.
+            var isDoorLike: Bool { self != .window }
+        }
         var id = UUID()
         var kind: Kind
         var edge: Int
@@ -31,6 +45,8 @@ struct RoomShape: Codable, Equatable, Sendable {
     static let defaultDoorWidth = 90.0
     static let defaultWindowWidth = 120.0
     static let doorWidthRange = 70.0...120.0
+    /// Closets can be much wider than a door (sliding or bifold doors across a whole alcove).
+    static let closetWidthRange = 50.0...300.0
     static let windowWidthRange = 40.0...300.0
     static let snap = 10.0
 

@@ -22,7 +22,7 @@ final class AccessibilityAuditTests: XCTestCase {
         Screen(name: "Home", arguments: []) { $0.staticTexts["Rooms"] },
         Screen(name: "Sort tab", arguments: ["-demoRoom", "-demoTab", "items"]) { $0.buttons["Sort"] },
         Screen(name: "Item decision sheet", arguments: ["-demoRoom", "-demoTab", "items", "-demoItemSheet"]) { $0.buttons["Done"] },
-        Screen(name: "New room photo step", arguments: ["-demoNewRoom", "photos"]) { $0.staticTexts["Show the room as it is now"] },
+        Screen(name: "New room photo step", arguments: ["-demoNewRoom", "photos"]) { $0.staticTexts["Take a photo of the room"] },
         Screen(name: "Redesign", arguments: ["-demoRoom", "-demoTab", "plan"]) { $0.buttons["Redesign"] },
     ]
 

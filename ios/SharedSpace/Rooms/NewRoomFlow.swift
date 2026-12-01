@@ -1,8 +1,9 @@
 import RoomPlan
 import SwiftUI
 
-/// Creating a room, in five short steps (three for an empty room):
-/// room details → goals → size → photos → check what's in it. Ends with "Create room" (and invite).
+/// Creating a room, in five short steps (four after a LiDAR scan, three for an empty room):
+/// room details → goals → size → photos (only when the room was drawn, not scanned) → check
+/// what's in it. Ends with "Create room" (and invite).
 struct NewRoomFlow: View {
     /// Called with the new room, and whether to open the invite next.
     var onCreate: (Room, Bool) -> Void
@@ -58,6 +59,8 @@ struct NewRoomFlow: View {
         var scanned: ScanResult.Object?
         /// Set for photo suggestions ("TV" → Television), so the name doesn't have to be guessed.
         var category: ItemCategory? = nil
+        /// Added by hand on "Check the scan" (replaced if the room is scanned again).
+        var fromScanCheck = false
     }
 
     struct DraftEdit: Identifiable {
@@ -69,7 +72,9 @@ struct NewRoomFlow: View {
 
     private enum Step { case details, goals, size, photos, review }
 
-    private var steps: [Step] { [.details, .goals, .size] + (hasItems ? [.photos, .review] : []) }
+    /// A LiDAR scan already shows the room and found its furniture (with a picture of each), so
+    /// the photo step is only for rooms that were drawn by hand.
+    private var steps: [Step] { [.details, .goals, .size] + (hasItems ? (captured == nil ? [.photos, .review] : [.review]) : []) }
     private var stepCount: Int { steps.count }
     private var current: Step { steps[min(step, steps.count - 1)] }
 
@@ -88,7 +93,7 @@ struct NewRoomFlow: View {
         case .details: "Which room are we changing?"
         case .goals: "What do you want to do with this room?"
         case .size: "How big is the room?"
-        case .photos: "Show the room as it is now"
+        case .photos: "Take a photo of the room"
         case .review: "Check what’s in the room"
         }
     }
@@ -146,8 +151,9 @@ struct NewRoomFlow: View {
                     measured = true
                     captured = room
                     hasItems = hasItems || !result.objects.isEmpty
-                    items.removeAll { $0.scanned != nil }
+                    items.removeAll { $0.scanned != nil || $0.fromScanCheck }
                     items += result.objects.map { Draft(name: $0.name, owner: invite ? .guest : .host, scanned: $0) }
+                    items += result.added.map { Draft(name: $0.name, owner: invite ? .guest : .host, category: $0.category, fromScanCheck: true) }
                 }
             }
             .sheet(isPresented: Binding(get: { findIn != nil }, set: { if !$0 { findIn = nil } })) {
@@ -159,7 +165,8 @@ struct NewRoomFlow: View {
                 }
             }
             .sheet(item: $editing) { edit in
-                DraftItemSheet(draft: edit.index.map { items[$0] }, guestName: invite ? guestName.trimmed : nil) { result in
+                DraftItemSheet(draft: edit.index.map { items[$0] }, number: edit.index.map { $0 + 1 },
+                               guestName: invite ? guestName.trimmed : nil) { result in
                     if let i = edit.index {
                         if let result { items[i].name = result.name; items[i].owner = result.owner } else { items.remove(at: i) }
                     } else if let result {
@@ -250,6 +257,9 @@ struct NewRoomFlow: View {
 
     private var photosStep: some View {
         VStack(alignment: .leading, spacing: Space.l) {
+            // Only rooms drawn by hand get here: a scanned room already has its furniture.
+            Text("You drew this room instead of scanning it, so we don’t know what’s in it yet. Take a photo of the room as it looks today. Next, you’ll tap each thing in the photo to list it, so \(invite && !guestName.trimmed.isEmpty ? "you and \(guestName.trimmed)" : "you") can decide what stays.")
+                .textRole(.body)
             // True to what happens: "Find things in this photo" runs an on-device Core ML model
             // (PhotoDetector), then checks the scan only to avoid duplicates.
             HStack(alignment: .top, spacing: Space.xs) {
@@ -310,7 +320,9 @@ struct NewRoomFlow: View {
             }
             let scanned = items.filter { $0.scanned != nil }.count
             if captured != nil {
-                Text(ScanCopy.found(scanned)).textRole(.body)
+                Text(scanned == 0 ? "The scan didn’t find any furniture. Add what’s in the room."
+                     : "From your scan: \(scanned) thing\(scanned == 1 ? "" : "s"), each with the photo the scan took. Tap one to rename it or say whose it is, and add anything the scan missed.")
+                    .textRole(.body)
             }
             if !items.isEmpty {
                 VStack(spacing: Space.xs) {
@@ -318,9 +330,22 @@ struct NewRoomFlow: View {
                         Button { editing = DraftEdit(index: i) } label: {
                             HStack(spacing: Space.m) {
                                 NumberBadge(number: i + 1, size: Size.tick)
+                                if let o = item.scanned {
+                                    Group {
+                                        if let photo = o.photo {
+                                            Image(uiImage: photo).resizable().scaledToFill()
+                                        } else {
+                                            CategoryGlyph(category: o.category, side: Size.thumbnail)
+                                        }
+                                    }
+                                    .frame(width: Size.thumbnail, height: Size.thumbnail)
+                                    .clipShape(RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous))
+                                    .accessibilityHidden(true)
+                                }
                                 VStack(alignment: .leading, spacing: Space.xs) {
                                     Text(item.name).textRole(.bodyStrong)
-                                    Text(ownerText(item.owner)).textRole(.secondary)
+                                    Text(item.scanned.map { "\(ownerText(item.owner)) · \(units.dims($0.w, $0.d, $0.h))" } ?? ownerText(item.owner))
+                                        .textRole(.secondary)
                                 }
                                 Spacer()
                                 RowChevron()
@@ -396,7 +421,7 @@ struct NewRoomFlow: View {
             switch current {
             case .details: return "Continue to room goals"
             case .goals: return "Continue to room size"
-            case .size: return "Continue to room photos"
+            case .size: return captured == nil ? "Continue to room photos" : "Continue to check items"
             default: return "Use these photos"
             }
         }
@@ -443,6 +468,7 @@ struct NewRoomFlow: View {
                     item.owner = draft.owner
                     if let pin = draft.pin { item.pinX = pin.x; item.pinY = pin.y; item.pinPhoto = draft.photo }
                     sync.insert(item)
+                    if let photo = o.photo { ItemPhotos.save(photo, for: item) }
                     sync.save(item)
                     added.append(item)
                 } else {
@@ -514,6 +540,8 @@ struct NewRoomFlow: View {
 /// Name and owner for a thing listed while creating a room.
 private struct DraftItemSheet: View {
     let draft: NewRoomFlow.Draft?
+    /// Its number in the list (and on the photo).
+    var number: Int? = nil
     let guestName: String?
     /// nil = remove.
     var onDone: ((name: String, owner: Owner)?) -> Void
@@ -524,6 +552,26 @@ private struct DraftItemSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: Space.xl) {
+                if let o = draft?.scanned {
+                    // Which one this is: the picture the scan took, and its size.
+                    HStack(alignment: .top, spacing: Space.m) {
+                        Group {
+                            if let photo = o.photo {
+                                Image(uiImage: photo).resizable().scaledToFill()
+                            } else {
+                                CategoryGlyph(category: o.category, side: Size.thumbnailLarge * 1.6)
+                            }
+                        }
+                        .frame(width: Size.thumbnailLarge * 1.6, height: Size.thumbnailLarge * 1.6)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous))
+                        .accessibilityLabel(o.photo == nil ? "" : "Photo from the scan")
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            Text(number.map { "Thing \($0) from the scan" } ?? "From the scan").textRole(.bodyStrong)
+                            Text(o.category.label).textRole(.secondary)
+                            Text(UnitSystem.feet.dims(o.w, o.d, o.h)).textRole(.secondary)
+                        }
+                    }
+                }
                 VStack(alignment: .leading, spacing: Space.s) {
                     SectionLabel("Item name")
                     TextField("Sewing machine", text: $name, prompt: Text("Sewing machine").foregroundStyle(Color.textSecondary)).textFieldStyle(.app).submitLabel(.done)

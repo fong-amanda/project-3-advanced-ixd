@@ -23,6 +23,8 @@ struct PlanEntry: Identifiable {
     var heightCm: Double?
     let isFlat: Bool
     let colorHex: String
+    /// What it is, so the 3D view can draw a bed like a bed.
+    var kind: ItemCategory = .other
     /// Catalogue pieces: their 3D model file (drawn at w × d × h in the 3D view).
     var model: String? = nil
     let style: Style
@@ -62,6 +64,7 @@ struct PlanEntry: Identifiable {
         heightCm = item.heightCm
         isFlat = item.category.isFlat
         colorHex = item.category.colorHex
+        kind = item.category
         self.style = style
     }
 
@@ -76,6 +79,7 @@ struct PlanEntry: Identifiable {
         heightCm = item.heightCm
         isFlat = item.category.isFlat
         colorHex = item.category.colorHex
+        kind = item.category
         self.style = style
     }
 
@@ -90,6 +94,7 @@ struct PlanEntry: Identifiable {
         heightCm = piece.h
         isFlat = piece.isFlat
         colorHex = piece.colorHex
+        kind = piece.kind
         model = piece.model
         style = .newPiece
     }

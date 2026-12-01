@@ -23,10 +23,12 @@ enum ScanActions {
 
         var order = (items.map(\.sortOrder).max() ?? -1) + 1
         let owner = SortActions.defaultOwner(in: room, items: items)
+        var all = items
         for o in result.objects {
             if let existing = items.first(where: { $0.scanObjectId == o.id }) {
                 existing.widthCm = o.w; existing.depthCm = o.d; existing.heightCm = o.h
                 existing.xCm = o.x; existing.zCm = o.z; existing.yawDeg = o.yawDeg
+                if let photo = o.photo { ItemPhotos.save(photo, for: existing) }
                 sync.save(existing)
             } else {
                 let item = Item(room: room, name: o.name, category: o.category, source: .scanned,
@@ -35,8 +37,14 @@ enum ScanActions {
                 item.owner = owner
                 order += 1
                 sync.insert(item)
+                if let photo = o.photo { ItemPhotos.save(photo, for: item) }
                 sync.save(item)
+                all.append(item)
             }
+        }
+        // Things added by hand on "Check the scan".
+        for a in result.added {
+            all.append(SortActions.addItem(name: a.name, category: a.category, owner: owner, to: room, existing: all, sync: sync))
         }
     }
 

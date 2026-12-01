@@ -476,6 +476,12 @@ private struct RoomScene {
             model.position.y -= h / 2
             block.model = nil
             block.addChild(model)
+        } else if !entry.isGhost, !entry.isFlat,
+                  let shape = FurnitureShapes.make(kind: entry.kind, w: Float(entry.widthCm / 100), d: Float(entry.depthCm / 100), h: h,
+                                                   tint: UIColor(colour), tintKey: isPiece ? "piece" : entry.colorHex) {
+            // Things already in the room: a bed looks like a bed, a desk like a desk, at their real size.
+            block.model = nil
+            block.addChild(shape)
         }
         if !entry.isGhost {
             // A tap volume of at least 44 × 44 points, even for small things like a lamp.
@@ -564,5 +570,247 @@ extension RoomShape {
         }
         if idx.count == 3 { out.append((idx[0], idx[1], idx[2])) }
         return out
+    }
+}
+
+
+// MARK: - Furniture shapes
+
+/// Simple, recognisable furniture built from boxes, cylinders and spheres, sized to a thing's real
+/// width (x), depth (z) and height (y) in metres, centred on the origin like the block it replaces.
+/// The back of a thing is toward −z (a bed's headboard, a chair's back).
+@MainActor
+enum FurnitureShapes {
+    private static var cache: [String: Entity] = [:]
+
+    static func make(kind: ItemCategory, w: Float, d: Float, h: Float, tint: UIColor, tintKey: String) -> Entity? {
+        guard w > 0.05, d > 0.02, h > 0.05 else { return nil }
+        let key = "\(kind.rawValue)|\(Int(w * 100))|\(Int(d * 100))|\(Int(h * 100))|\(tintKey)"
+        if let hit = cache[key] { return hit.clone(recursive: true) }
+        guard let built = build(kind, w: w, d: d, h: h, base: tint) else { return nil }
+        if cache.count > 300 { cache.removeAll() }
+        cache[key] = built
+        return built.clone(recursive: true)
+    }
+
+    private static func build(_ kind: ItemCategory, w: Float, d: Float, h: Float, base: UIColor) -> Entity? {
+        let root = Entity()
+        let floor = -h / 2
+        let wood = mat(base)
+        let dark = mat(base.mixed(with: .black, 0.35))
+        let light = mat(base.mixed(with: .white, 0.35))
+        let fabric = mat(UIColor(white: 0.95, alpha: 1), rough: 0.95)
+        let metal = mat(UIColor(white: 0.25, alpha: 1), rough: 0.4, metallic: true)
+
+        /// A box whose bottom sits `y` above the floor.
+        func box(_ sx: Float, _ sy: Float, _ sz: Float, x: Float = 0, y: Float, z: Float = 0, _ m: SimpleMaterial, round: Float = 0.006) {
+            guard sx > 0.001, sy > 0.001, sz > 0.001 else { return }
+            let r = min(round, min(sx, sy, sz) / 2.5)
+            let e = ModelEntity(mesh: .generateBox(size: [sx, sy, sz], cornerRadius: r), materials: [m])
+            e.position = [x, floor + y + sy / 2, z]
+            root.addChild(e)
+        }
+        func cylinder(height: Float, radius: Float, x: Float = 0, y: Float, z: Float = 0, _ m: SimpleMaterial) {
+            guard height > 0.001, radius > 0.001 else { return }
+            let e = ModelEntity(mesh: .generateCylinder(height: height, radius: radius), materials: [m])
+            e.position = [x, floor + y + height / 2, z]
+            root.addChild(e)
+        }
+        func sphere(radius: Float, x: Float = 0, y: Float, z: Float = 0, _ m: SimpleMaterial) {
+            guard radius > 0.001 else { return }
+            let e = ModelEntity(mesh: .generateSphere(radius: radius), materials: [m])
+            e.position = [x, floor + y, z]
+            root.addChild(e)
+        }
+        func legs(height: Float, inset: Float, size: Float, _ m: SimpleMaterial) {
+            for sx in [-1, 1] as [Float] {
+                for sz in [-1, 1] as [Float] {
+                    box(size, height, size, x: sx * (w / 2 - inset - size / 2), y: 0, z: sz * (d / 2 - inset - size / 2), m, round: 0.004)
+                }
+            }
+        }
+
+        switch kind {
+        case .bed:
+            let baseH = min(0.3, h * 0.35)
+            let mattressH = min(0.22, max(h - baseH, 0.1) * 0.55)
+            let board = min(0.06, d * 0.05)
+            box(w, baseH, d, y: 0, wood)
+            box(w * 0.95, mattressH, d * 0.93, y: baseH, z: d * 0.02, fabric, round: 0.04)
+            box(w, max(h, baseH + mattressH + 0.15), board, y: 0, z: -d / 2 + board / 2, dark)
+            let top = baseH + mattressH
+            box(w * 0.97, 0.035, d * 0.55, y: top - 0.015, z: d / 2 - d * 0.55 / 2 - d * 0.02, mat(UIColor(red: 0.62, green: 0.70, blue: 0.76, alpha: 1), rough: 0.95), round: 0.015)
+            let count: Float = w > 1.2 ? 2 : 1
+            let pw = w * 0.88 / count - 0.04
+            for i in 0..<Int(count) {
+                let x = count == 1 ? 0 : (Float(i) - 0.5) * (pw + 0.06)
+                box(pw, 0.11, min(0.4, d * 0.18), x: x, y: top, z: -d / 2 + board + min(0.4, d * 0.18) / 2 + 0.04, fabric, round: 0.04)
+            }
+        case .desk, .table:
+            let topT: Float = 0.035
+            box(w, topT, d, y: h - topT, wood, round: 0.008)
+            legs(height: h - topT, inset: kind == .desk ? 0.02 : 0.06, size: 0.045, dark)
+            if kind == .desk && w > 0.9 {
+                // A drawer unit under one side.
+                let pw = w * 0.28, ph = (h - topT) * 0.55
+                box(pw, ph, d * 0.85, x: w / 2 - pw / 2 - 0.07, y: h - topT - ph, light)
+                box(pw * 0.8, 0.008, 0.004, x: w / 2 - pw / 2 - 0.07, y: h - topT - ph * 0.5, z: d * 0.425 + 0.002, dark)
+            }
+        case .sideTable:
+            let r = min(w, d) / 2
+            cylinder(height: 0.03, radius: r, y: h - 0.03, wood)
+            cylinder(height: h - 0.03, radius: max(0.02, r * 0.1), y: 0, dark)
+            cylinder(height: 0.02, radius: r * 0.6, y: 0, dark)
+        case .bench:
+            box(w, 0.05, d, y: h - 0.05, wood)
+            legs(height: h - 0.05, inset: 0.04, size: 0.04, dark)
+        case .chair:
+            let seat = h * 0.47
+            box(w * 0.92, 0.05, d * 0.85, y: seat - 0.05, z: d * 0.05, light, round: 0.015)
+            legs(height: seat - 0.05, inset: w * 0.06, size: 0.035, dark)
+            box(w * 0.9, h - seat, 0.045, y: seat, z: -d / 2 + 0.06, wood, round: 0.015)
+        case .armchair, .sofa:
+            let baseH = h * 0.42
+            let arm = min(0.18, w * 0.14)
+            box(w, baseH - 0.06, d, y: 0.06, wood, round: 0.03)
+            legs(height: 0.06, inset: 0.04, size: 0.04, dark)
+            let back = min(0.25, d * 0.22)
+            box(w - 2 * arm, h - baseH, back, y: baseH, z: -d / 2 + back / 2, wood, round: 0.04)
+            for sx in [-1, 1] as [Float] {
+                box(arm, h * 0.22, d, x: sx * (w / 2 - arm / 2), y: baseH, wood, round: 0.04)
+            }
+            let n: Int = kind == .armchair ? 1 : (w > 1.7 ? 3 : 2)
+            let inner = w - 2 * arm
+            let cw = inner / Float(n) - 0.01
+            for i in 0..<n {
+                let x = -inner / 2 + (Float(i) + 0.5) * (inner / Float(n))
+                box(cw, 0.12, d - back - 0.02, x: x, y: baseH, z: back / 2 + 0.01, light, round: 0.04)
+                box(cw, (h - baseH) * 0.75, 0.12, x: x, y: baseH + 0.1, z: -d / 2 + back + 0.06, light, round: 0.04)
+            }
+        case .bookshelf:
+            let t: Float = 0.02
+            for sx in [-1, 1] as [Float] { box(t, h, d, x: sx * (w / 2 - t / 2), y: 0, wood, round: 0.003) }
+            box(w, t, d, y: h - t, wood, round: 0.003)
+            box(w, 0.06, d, y: 0, wood, round: 0.003)
+            box(w - 2 * t, h, 0.01, y: 0, z: -d / 2 + 0.005, dark, round: 0.002)
+            let levels = max(1, Int(h / 0.36))
+            let step = h / Float(levels)
+            let spines: [UIColor] = [UIColor(red: 0.55, green: 0.25, blue: 0.22, alpha: 1), UIColor(red: 0.25, green: 0.36, blue: 0.48, alpha: 1),
+                                     UIColor(red: 0.82, green: 0.74, blue: 0.55, alpha: 1), UIColor(red: 0.33, green: 0.45, blue: 0.33, alpha: 1),
+                                     UIColor(white: 0.9, alpha: 1)]
+            for i in 0..<levels {
+                let y0: Float = i == 0 ? 0.06 : Float(i) * step
+                if i > 0 { box(w - 2 * t, t, d - 0.01, y: y0 - t / 2, z: 0.005, wood, round: 0.002) }
+                let room = step - t - 0.03
+                guard room > 0.08 else { continue }
+                var x = -w / 2 + t + 0.02
+                var k = i * 3
+                while x < w * 0.15 {
+                    let bw: Float = 0.025 + Float(k % 3) * 0.01
+                    let bh = room * (0.65 + Float(k % 4) * 0.08)
+                    box(bw, bh, d * 0.75, x: x + bw / 2, y: y0 + (i == 0 ? 0 : t / 2), mat(spines[k % spines.count]), round: 0.002)
+                    x += bw + 0.004
+                    k += 1
+                }
+            }
+        case .wardrobe, .cabinet, .tvUnit:
+            let plinth: Float = kind == .tvUnit ? 0.04 : 0.06
+            box(w, plinth, d * 0.96, y: 0, dark)
+            box(w, h - plinth, d, y: plinth, wood, round: 0.006)
+            let doors = kind == .cabinet && w < 0.65 ? 1 : 2
+            let front = d / 2 + 0.002
+            if doors == 2 { box(0.006, (h - plinth) * 0.94, 0.004, y: plinth + (h - plinth) * 0.03, z: front, dark, round: 0.001) }
+            for i in 0..<doors {
+                let x: Float = doors == 1 ? w * 0.38 : (i == 0 ? -0.04 : 0.04)
+                let hy: Float = kind == .tvUnit ? (h - plinth) * 0.55 : min(1.0, h * 0.5)
+                box(0.015, kind == .tvUnit ? 0.08 : 0.18, 0.02, x: x, y: plinth + hy - 0.09, z: front + 0.008, metal, round: 0.005)
+            }
+        case .dresser, .nightstand:
+            let topT: Float = 0.025
+            box(w, h - topT - 0.05, d, y: 0.05, wood)
+            legs(height: 0.05, inset: 0.02, size: 0.04, dark)
+            box(w + 0.01, topT, d + 0.01, y: h - topT, dark)
+            let rows = kind == .nightstand ? 2 : max(3, Int((h - 0.1) / 0.2))
+            let cols = kind == .dresser && w > 1.1 ? 2 : 1
+            let bodyH = h - topT - 0.05
+            let dh = bodyH / Float(rows), cw = w / Float(cols)
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    let x = -w / 2 + (Float(c) + 0.5) * cw
+                    let y = 0.05 + Float(r) * dh
+                    box(cw - 0.02, dh - 0.02, 0.012, x: x, y: y + 0.01, z: d / 2 + 0.006, light, round: 0.004)
+                    sphere(radius: 0.012, x: x, y: y + dh / 2, z: d / 2 + 0.02, metal)
+                }
+            }
+        case .television:
+            let standH = min(0.12, h * 0.15)
+            box(w * 0.35, 0.02, max(d, 0.18), y: 0, metal)
+            box(0.06, standH, 0.03, y: 0.02, metal)
+            box(w, h - standH - 0.02, min(0.04, max(d, 0.02)), y: standH + 0.02,
+                mat(UIColor(white: 0.06, alpha: 1), rough: 0.2), round: 0.004)
+        case .lamp:
+            let r = min(w, d) / 2
+            cylinder(height: 0.03, radius: r * 0.7, y: 0, metal)
+            cylinder(height: h * 0.8, radius: 0.012, y: 0.03, metal)
+            let shadeH = min(0.35, h * 0.22)
+            cylinder(height: shadeH, radius: r, y: h - shadeH, mat(UIColor(red: 0.96, green: 0.92, blue: 0.82, alpha: 1), rough: 0.95))
+        case .plant:
+            let r = min(w, d) / 2
+            let potH = h * 0.3
+            cylinder(height: potH, radius: r * 0.65, y: 0, mat(UIColor(red: 0.71, green: 0.44, blue: 0.25, alpha: 1)))
+            let green = mat(UIColor(red: 0.36, green: 0.55, blue: 0.32, alpha: 1), rough: 0.9)
+            let leafR = min(r, (h - potH) / 2)
+            sphere(radius: leafR, y: h - leafR, green)
+            sphere(radius: leafR * 0.7, x: r * 0.35, y: potH + leafR * 0.8, z: r * 0.2, green)
+            sphere(radius: leafR * 0.6, x: -r * 0.35, y: potH + leafR * 0.9, z: -r * 0.15, green)
+        case .boxes:
+            let card = mat(UIColor(red: 0.77, green: 0.6, blue: 0.42, alpha: 1), rough: 0.95)
+            let tape = mat(UIColor(red: 0.85, green: 0.75, blue: 0.6, alpha: 1))
+            let lowH = h * 0.55
+            box(w, lowH, d, y: 0, card, round: 0.003)
+            box(0.06, 0.003, d, y: lowH, tape, round: 0.001)
+            box(w * 0.8, h - lowH, d * 0.85, x: -w * 0.06, y: lowH, card, round: 0.003)
+            box(0.06, 0.003, d * 0.85, x: -w * 0.06, y: h, tape, round: 0.001)
+        case .mirror:
+            box(w, h, d, y: 0, dark)
+            box(w * 0.88, h * 0.93, 0.004, y: h * 0.035, z: d / 2 + 0.002, mat(UIColor(red: 0.85, green: 0.89, blue: 0.9, alpha: 1), rough: 0.05, metallic: true))
+        case .pouf:
+            cylinder(height: h, radius: min(w, d) / 2, y: 0, wood)
+        case .appliance:
+            box(w, h, d, y: 0, mat(UIColor(white: 0.9, alpha: 1)))
+            box(w * 0.9, h * 0.6, 0.01, y: h * 0.1, z: d / 2 + 0.005, mat(UIColor(white: 0.75, alpha: 1), rough: 0.3))
+        case .exerciseBike:
+            box(w * 0.9, 0.05, d * 0.5, y: 0, metal)
+            box(0.06, h * 0.6, 0.06, x: -w * 0.25, y: 0.05, metal)
+            box(0.26, 0.06, 0.18, x: -w * 0.25, y: h * 0.62, mat(UIColor(white: 0.15, alpha: 1)), round: 0.02)
+            box(0.06, h * 0.9, 0.06, x: w * 0.3, y: 0.05, metal)
+            box(0.05, 0.03, d * 0.8, x: w * 0.3, y: h - 0.04, metal)
+            sphere(radius: min(h * 0.18, 0.2), x: w * 0.1, y: h * 0.3, wood)
+        case .guitar:
+            let r = min(w / 2, h * 0.22)
+            let body = ModelEntity(mesh: .generateCylinder(height: min(d, 0.1), radius: r), materials: [wood])
+            body.orientation = simd_quatf(angle: .pi / 2, axis: [1, 0, 0])
+            body.position = [0, floor + r, 0]
+            root.addChild(body)
+            box(0.05, h - 2 * r, 0.03, y: 2 * r * 0.85, dark, round: 0.005)
+        case .rug, .other:
+            return nil
+        }
+        return root
+    }
+
+    private static func mat(_ c: UIColor, rough: Float = 0.8, metallic: Bool = false) -> SimpleMaterial {
+        SimpleMaterial(color: c, roughness: .init(floatLiteral: rough), isMetallic: metallic)
+    }
+}
+
+private extension UIColor {
+    /// This colour moved `amount` (0…1) of the way toward `other`.
+    func mixed(with other: UIColor, _ amount: CGFloat) -> UIColor {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        return UIColor(red: r1 + (r2 - r1) * amount, green: g1 + (g2 - g1) * amount, blue: b1 + (b2 - b1) * amount, alpha: a1)
     }
 }

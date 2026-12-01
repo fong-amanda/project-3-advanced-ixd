@@ -92,7 +92,10 @@ struct SortCardsView: View {
 
     /// Larger crop of the room photo than the list thumbnails use.
     @ViewBuilder private func cardImage(_ item: Item) -> some View {
-        if let x = item.pinX, let y = item.pinY,
+        if let own = ItemPhotos.image(of: item) {
+            Image(uiImage: own).resizable().scaledToFill()
+                .accessibilityLabel("Photo of the \(item.name)")
+        } else if let x = item.pinX, let y = item.pinY,
            let crop = PhotoCrops.crop(roomId: room.id, photo: item.pinPhoto, at: CGPoint(x: x, y: y),
                                       revision: sync.photoRevision, zoom: 0.5) {
             Image(uiImage: crop).resizable().scaledToFill()
