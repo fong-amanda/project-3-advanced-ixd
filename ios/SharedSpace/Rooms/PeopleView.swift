@@ -12,6 +12,7 @@ struct PeopleView: View {
     @State private var showAddGuest = false
     @State private var showInvite = false
     @State private var copied = false
+    @State private var showMyName = false
 
     init(room: Room) {
         self.room = room
@@ -68,6 +69,10 @@ struct PeopleView: View {
                 }
 
                 VStack(alignment: .leading, spacing: Space.xs) {
+                    if !session.previewAsGuest {
+                        Button { showMyName = true } label: { Label("Change my name", systemImage: "person.crop.circle") }
+                            .buttonStyle(.app(.primary, size: .compact))
+                    }
                     if isHost && !session.previewAsGuest {
                         Button { session.showSettings = true } label: { Label("Room details", systemImage: "pencil") }
                             .buttonStyle(.app(.primary, size: .compact))
@@ -96,6 +101,7 @@ struct PeopleView: View {
             AddGuestSheet(room: room, items: items) { if sync.isShared { showInvite = true } }
         }
         .sheet(isPresented: $showInvite) { InviteSheet(room: room, items: items) }
+        .sheet(isPresented: $showMyName) { MyNameSheet(current: room.name(of: context.realRole)) }
         .onAppear {
             if session.showInviteOnPeople {
                 session.showInviteOnPeople = false
@@ -164,6 +170,56 @@ enum InviteNudge {
     /// Show a prompt: nobody invited yet, and something still waits for that person.
     static func applies(_ room: Room, items: [Item], isHost: Bool) -> Bool {
         isHost && !room.hasGuest && room.sortEnabled && items.contains { SortRules.needsInvite($0, room: room) }
+    }
+}
+
+/// "Change my name": the person's own name, the same in every room they're in and on both phones.
+struct MyNameSheet: View {
+    let current: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(SyncEngine.self) private var sync
+    @State private var name = ""
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: Space.xl) {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    SectionLabel("Your first name")
+                    TextField("Your name", text: $name, prompt: Text("Your name").foregroundStyle(Color.textSecondary))
+                        .textContentType(.givenName)
+                        .textFieldStyle(.app)
+                        .submitLabel(.done)
+                    Text("Changes your name in every room you’re in, for everyone in them.").textRole(.hint)
+                }
+                if let error { Text(error).textRole(.error) }
+                Button { Task { await save() } } label: {
+                    if busy { ProgressView() } else { Text("Save name") }
+                }
+                .buttonStyle(.app)
+                .disabled(name.trimmed.isEmpty || name.trimmed == current || busy)
+                Spacer()
+            }
+            .padding(Space.page)
+            .appSheet()
+            .appNavigation("Your name")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .onAppear { name = current }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func save() async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await sync.setMyName(name)
+            dismiss()
+        } catch {
+            self.error = SyncError.isOffline(error) ? "You’re offline. Change your name once you’re back online."
+                                                     : SyncError.describe(error)
+        }
     }
 }
 
