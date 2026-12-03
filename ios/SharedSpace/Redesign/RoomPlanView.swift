@@ -16,8 +16,6 @@ struct RoomPlanView: View {
     @Query private var designs: [Design]
 
     @State private var selectedPiece: UUID?
-    /// The furniture tab; nil = the first one (furniture for the room's planned use).
-    @State private var category: CatalogPiece.Category?
     @State private var search = ""
     /// Bumped to scroll back up to the room after placing something.
     @State private var scrollRequest = 0
@@ -39,6 +37,7 @@ struct RoomPlanView: View {
     @State private var filterBrands: Set<String> = []
     @State private var fitsOnly = false
     @State private var fullScreen = false
+    @State private var showHiddenItems = false
     /// The selected piece's bar is showing arrows and turns instead of its actions.
     @State private var nudging = false
     /// "View in your room": the live AR view, and the piece chosen when it opens.
@@ -150,6 +149,7 @@ struct RoomPlanView: View {
     private func sheets<V: View>(_ view: V, _ resolved: ResolvedDesign) -> some View {
         view
             .sheet(isPresented: $showShape) { ShapeEditorSheet(room: room) }
+            .sheet(isPresented: $showHiddenItems) { hiddenSheet(resolved) }
             .sheet(isPresented: $showCredits) { FurnitureCreditsView() }
             #if DEBUG
             .onAppear { if DemoData.show3D { planView = .model } }
@@ -173,7 +173,6 @@ struct RoomPlanView: View {
                 CustomPieceSheet(units: units) { name, w, d, h in
                     let piece = Catalogue.piece(Catalogue.customId(name: name, w: w, d: d, h: h), items: items)!
                     place(piece)
-                    filterTypes = [.custom]
                 }
             }
             .sheet(isPresented: $showReactNote) {
@@ -238,13 +237,48 @@ struct RoomPlanView: View {
         }
         .overlay(alignment: .topTrailing) { planSwitch(ar: true).padding(Space.s) }
         .overlay(alignment: .bottomTrailing) {
-            IconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen", filled: true) { fullScreen = true }
-                .padding(Space.s)
+            HStack(spacing: Space.s) {
+                // Things hidden in this layout, to show one again without scrolling to it.
+                let hidden = hiddenEntries(resolved).count
+                if hidden > 0 {
+                    IconButton(symbol: "eye", label: "Hidden, \(hidden)", filled: true) { showHiddenItems = true }
+                }
+                IconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen", filled: true) { fullScreen = true }
+            }
+            .padding(Space.s)
         }
     }
 
+    private func hiddenEntries(_ resolved: ResolvedDesign) -> [PlanEntry] {
+        resolved.entries.filter { $0.style == .hiddenInDesign }
+    }
+
+    /// "Hidden": everything taken out of this layout, each with Show.
+    private func hiddenSheet(_ resolved: ResolvedDesign) -> some View {
+        let hidden = hiddenEntries(resolved)
+        return NavigationStack {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(hidden.enumerated()), id: \.element.id) { i, entry in
+                        if i > 0 { Hairline(inset: Space.l) }
+                        hiddenRow(entry)
+                    }
+                }
+                .card(padding: 0)
+                .padding(Space.page)
+            }
+            .appSheet()
+            .appNavigation("Hidden")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showHiddenItems = false } } }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        // Closes by itself once the last thing is shown again.
+        .onChange(of: hidden.isEmpty) { _, empty in if empty { showHiddenItems = false } }
+    }
+
     private func model(_ resolved: ResolvedDesign) -> some View {
-        RoomModelView(room: room, entries: resolved.entries, showGhosts: true, showsLeavingLabels: false,
+        RoomModelView(room: room, entries: pictured(resolved), showGhosts: true, showsLeavingLabels: false,
                       selectedId: selectedPiece, onSelect: { id in selectedPiece = id },
                       movableIds: movableIds(resolved),
                       onMovePiece: canEditDesign ? { id, x, z, yaw in move(id, x: x, z: z, yaw: yaw, in: resolved) } : nil,
@@ -395,9 +429,14 @@ struct RoomPlanView: View {
         return sin(t / 0.8 * .pi).magnitude
     }
 
+    /// What the plan and 3D views draw: hidden things are left out (the eye button lists them).
+    private func pictured(_ resolved: ResolvedDesign) -> [PlanEntry] {
+        resolved.entries.filter { $0.style != .hiddenInDesign }
+    }
+
     private func planView(_ resolved: ResolvedDesign, glow: Double) -> some View {
         return FloorPlanView(
-            room: room, entries: resolved.entries, showGhosts: true,
+            room: room, entries: pictured(resolved), showGhosts: true,
             selectedId: selectedPiece, highlightId: highlight?.placementId, glow: glow,
             onSelect: { id in selectedPiece = id },
             onMovePiece: canEditDesign ? { id, x, z in move(id, x: x, z: z, yaw: nil, in: resolved) } : nil,
@@ -534,6 +573,12 @@ struct RoomPlanView: View {
             }
             .disabled(entry.style != .moved || design == nil)
             .opacity(entry.style == .moved && design != nil ? 1 : Opacity.disabled)
+            barAction("Hide", "eye.slash") {
+                let target = editTarget()
+                DesignActions.hide(item, in: target, at: entry, sync: sync)
+                selectedPiece = nil
+                sync.activity = ActivityEvent(text: "Hid the \(item.name.lowercased())", symbol: "eye.slash", status: nil)
+            }
         }
     }
 
@@ -640,7 +685,7 @@ struct RoomPlanView: View {
     /// Objects that are leaving the room come last, greyed, with their Sort decision.
     private func pieceRows(_ resolved: ResolvedDesign) -> some View {
         let staying = resolved.entries.filter { !$0.isGhost }
-        let all = staying + resolved.entries.filter { $0.isGhost }
+        let all = staying + resolved.entries.filter { $0.isGhost && $0.style != .hiddenInDesign }
         return VStack(alignment: .leading, spacing: Space.s) {
             HStack(spacing: Space.m) {
                 // The layout whose furniture is listed here; tapping it chooses another.
@@ -664,6 +709,31 @@ struct RoomPlanView: View {
                 .card(padding: 0)
             }
         }
+    }
+
+    /// Something hidden in this layout, with "Show" for whoever can edit it.
+    private func hiddenRow(_ entry: PlanEntry) -> some View {
+        let item = items.first { $0.id == entry.id }
+        return HStack(spacing: Space.m) {
+            if let item { ItemThumb(item: item).opacity(0.55) }
+            Text(entry.name).textRole(.bodyStrong).foregroundStyle(Color.textSecondary)
+            Spacer(minLength: Space.s)
+            if canEditDesign, let item, let design {
+                Button("Show") {
+                    DesignActions.unhide(item, in: design, sync: sync)
+                    sync.activity = ActivityEvent(text: "Showing the \(item.name.lowercased()) again", symbol: "eye", status: nil)
+                }
+                .font(.buttonCompact)
+                .foregroundStyle(Color.accent)
+                .frame(minHeight: Size.tapTarget)
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.m)
+        .frame(minHeight: Size.row)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(entry.name), hidden")
     }
 
     private func entryRow(_ entry: PlanEntry, _ resolved: ResolvedDesign) -> some View {
@@ -734,18 +804,33 @@ struct RoomPlanView: View {
     /// Kinds of furniture the room's planned use needs ("Home office" → desks, seating…), first.
     private var suggestedKinds: [CatalogPiece.Category] { CatalogPiece.Category.suggested(for: room.futureUse) }
 
-    private var shownCategory: CatalogPiece.Category { category ?? (suggestedKinds.isEmpty ? .all : .suggested) }
-
-    /// Tabs: "For your home office" and its kinds first, then the other kinds further along,
-    /// then "Everything", "Already here" and "Your own".
-    private var categoryTabs: [ChipOption<CatalogPiece.Category>] {
-        let suggested = suggestedKinds
-        var order: [CatalogPiece.Category] = suggested.isEmpty ? [.all] : [.suggested]
-        order += suggested + CatalogPiece.Category.furniture.filter { !suggested.contains($0) }
-        if !suggested.isEmpty { order.append(.all) }
-        order += [.existing, .custom]
-        return order.map { .init(value: $0, title: $0 == .suggested ? "For your \(room.futureUse.trimmed.lowercased())" : $0.label) }
+    /// The Type filter: the furniture kinds, A to Z.
+    private var typeOptions: [CatalogPiece.Category] {
+        CatalogPiece.Category.furniture.sorted { $0.label.localizedCompare($1.label) == .orderedAscending }
     }
+
+    /// Catalogue pieces of the kinds this room's planned use needs, in that order.
+    private var suggestedPieces: [CatalogPiece] {
+        let kinds = suggestedKinds
+        return Catalogue.pieces.filter { kinds.contains($0.category) }
+            .sorted { (kinds.firstIndex(of: $0.category) ?? 0) < (kinds.firstIndex(of: $1.category) ?? 0) }
+    }
+
+    /// The other catalogue pieces.
+    private var otherPieces: [CatalogPiece] {
+        let kinds = suggestedKinds
+        return Catalogue.pieces.filter { !kinds.contains($0.category) }
+    }
+
+    /// Custom pieces already used in this room's designs.
+    private var customPieces: [CatalogPiece] {
+        Array(Set(designs.flatMap(\.livePlacements).compactMap(\.catalogId).filter { $0.hasPrefix("custom|") }))
+            .sorted().compactMap { Catalogue.piece($0, items: items) }
+    }
+
+    /// Shown in sections ("For your home office", "Everything else", "Custom pieces") when nothing
+    /// is filtered or searched for.
+    private var catalogueIsSectioned: Bool { filterCount == 0 && !searching && !suggestedKinds.isEmpty }
 
     private var searching: Bool { !search.trimmed.isEmpty }
 
@@ -758,29 +843,15 @@ struct RoomPlanView: View {
                 return words.allSatisfy { text.contains($0) }
             }
         }
-        guard !filterTypes.isEmpty else { return choices(for: shownCategory) }
-        // Several types chosen: each one's pieces, in the order the types are listed, without repeats.
         var seen = Set<String>()
-        return categoryTabs.map(\.value).filter { filterTypes.contains($0) }.flatMap { choices(for: $0) }
-            .filter { seen.insert($0.id).inserted }
-    }
-
-    private func choices(for shown: CatalogPiece.Category) -> [CatalogPiece] {
-        switch shown {
-        case .existing:
-            return items.filter { !room.leaves($0) && !$0.category.isFlat }.map(Catalogue.existing)
-        case .custom:
-            return Array(Set(designs.flatMap(\.livePlacements).compactMap(\.catalogId).filter { $0.hasPrefix("custom|") }))
-                .sorted().compactMap { Catalogue.piece($0, items: items) }
-        case .all:
-            return Catalogue.pieces
-        case .suggested:
-            let kinds = suggestedKinds
-            return Catalogue.pieces.filter { kinds.contains($0.category) }
-                .sorted { (kinds.firstIndex(of: $0.category) ?? 0) < (kinds.firstIndex(of: $1.category) ?? 0) }
-        default:
-            return Catalogue.pieces.filter { $0.category == shown }
+        guard !filterTypes.isEmpty else {
+            // The whole catalogue: suggested pieces first, then the rest, then custom pieces.
+            return (suggestedPieces + Catalogue.pieces + customPieces).filter { seen.insert($0.id).inserted }
         }
+        // Types chosen: each one's pieces, in A to Z type order.
+        return typeOptions.filter { filterTypes.contains($0) }
+            .flatMap { type in Catalogue.pieces.filter { $0.category == type } }
+            .filter { seen.insert($0.id).inserted }
     }
 
     /// True when a piece fits on free floor somewhere in this version of the room (around the
@@ -799,8 +870,6 @@ struct RoomPlanView: View {
     /// Filters chosen on purpose (the suggested furniture shown at first isn't one).
     private var filterCount: Int { filterTypes.count + filterStyles.count + filterBrands.count + (fitsOnly ? 1 : 0) }
 
-    private func title(of c: CatalogPiece.Category) -> String { categoryTabs.first { $0.value == c }?.title ?? c.label }
-
     /// The pieces to show, each with whether it fits in the room right now. Pieces that don't fit
     /// stay in the list, greyed, unless "Only what fits this room" is on.
     private func cataloguePieces(_ resolved: ResolvedDesign) -> [(piece: CatalogPiece, fits: Bool)] {
@@ -817,22 +886,35 @@ struct RoomPlanView: View {
         return fitsOnly ? rows.filter { $0.fits } : rows
     }
 
-    /// "Filter 2", then each filter in use as a pill that removes it, then how many pieces match.
+    /// "Filter 2" and "+ Custom piece", then each filter in use as a pill that removes it, then
+    /// how many pieces match (not while the catalogue is in sections).
     private func filterRow(count: Int) -> some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            FlowLayout(spacing: Space.s) {
+            HStack {
                 Button { showFilter = true } label: {
                     Label(filterCount > 0 ? "Filter \(filterCount)" : "Filter", systemImage: "line.3.horizontal.decrease")
                 }
                 .buttonStyle(.app(.neutral, size: .compact, width: .hug))
-                ForEach(categoryTabs.map(\.value).filter { filterTypes.contains($0) }, id: \.self) { type in
-                    removablePill(title(of: type)) { filterTypes.remove(type) }
-                }
-                ForEach(filterStyles.sorted(), id: \.self) { s in removablePill(s) { filterStyles.remove(s) } }
-                ForEach(filterBrands.sorted(), id: \.self) { b in removablePill(b) { filterBrands.remove(b) } }
-                if fitsOnly { removablePill("Fits this room") { fitsOnly = false } }
+                Spacer(minLength: Space.s)
+                Button { afterCatalogue { showCustom = true } } label: { Label("Custom piece", systemImage: "plus") }
+                    .font(.buttonCompact)
+                    .foregroundStyle(Color.accent)
+                    .frame(minHeight: Size.tapTarget)
+                    .buttonStyle(.plain)
             }
-            Text("\(count) \(count == 1 ? "piece" : "pieces")").textRole(.secondary)
+            if filterCount > 0 {
+                FlowLayout(spacing: Space.s) {
+                    ForEach(typeOptions.filter { filterTypes.contains($0) }, id: \.self) { type in
+                        removablePill(type.label) { filterTypes.remove(type) }
+                    }
+                    ForEach(filterStyles.sorted(), id: \.self) { s in removablePill(s) { filterStyles.remove(s) } }
+                    ForEach(filterBrands.sorted(), id: \.self) { b in removablePill(b) { filterBrands.remove(b) } }
+                    if fitsOnly { removablePill("Fits this room") { fitsOnly = false } }
+                }
+            }
+            if !catalogueIsSectioned {
+                Text("\(count) \(count == 1 ? "piece" : "pieces")").textRole(.secondary)
+            }
         }
     }
 
@@ -869,9 +951,9 @@ struct RoomPlanView: View {
                     }
                 }
                 filterGroup("Type") {
-                    ForEach(categoryTabs) { option in
-                        AppChip(title: option.title, isSelected: filterTypes.contains(option.value)) {
-                            if filterTypes.contains(option.value) { filterTypes.remove(option.value) } else { filterTypes.insert(option.value) }
+                    ForEach(typeOptions, id: \.self) { type in
+                        AppChip(title: type.label, isSelected: filterTypes.contains(type)) {
+                            if filterTypes.contains(type) { filterTypes.remove(type) } else { filterTypes.insert(type) }
                         }
                     }
                 }
@@ -933,25 +1015,24 @@ struct RoomPlanView: View {
                 .accessibilityLabel("Search furniture")
             filterRow(count: rows.count)
 
-            if filterTypes.contains(.custom) && !searching {
-                Button { afterCatalogue { showCustom = true } } label: { Label("Add a piece by its size", systemImage: "plus") }
-                    .buttonStyle(.app(.primary, size: .compact))
-            }
-            if filterTypes == [.existing] && !searching {
-                Text(room.sortEnabled ? "Objects that are staying. They’re already in the plan; place a copy to try it somewhere else."
-                                      : "Objects already in the room. They’re in the plan; place a copy to try it somewhere else.")
-                    .textRole(.hint)
-            }
-
             if rows.isEmpty {
                 Text(emptyCatalogueText(allCount: rows.count)).textRole(.secondary)
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: Space.m)], spacing: Space.m) {
-                    ForEach(rows, id: \.piece.id) { row in
-                        PieceCard(piece: row.piece, units: units, room: room, fits: row.fits,
-                                  onDetails: { afterCatalogue { detailPiece = row.piece } }) { onPlace(row.piece) }
+            } else if catalogueIsSectioned {
+                let suggested = Set(suggestedPieces.map(\.id)), others = Set(otherPieces.map(\.id))
+                let sections: [(title: String, rows: [(piece: CatalogPiece, fits: Bool)])] = [
+                    ("For your \(room.futureUse.trimmed.lowercased())", rows.filter { suggested.contains($0.piece.id) }),
+                    ("Everything else", rows.filter { others.contains($0.piece.id) }),
+                    ("Custom pieces", rows.filter { $0.piece.source == .custom }),
+                ]
+                ForEach(sections.filter { !$0.rows.isEmpty }, id: \.title) { section in
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        SectionLabel(section.title)
+                        pieceGrid(section.rows, onPlace: onPlace)
                     }
+                    .padding(.top, Space.s)
                 }
+            } else {
+                pieceGrid(rows, onPlace: onPlace)
             }
             Button { showCatalogueCredits = true } label: {
                 HStack {
@@ -966,9 +1047,17 @@ struct RoomPlanView: View {
         }
     }
 
+    private func pieceGrid(_ rows: [(piece: CatalogPiece, fits: Bool)], onPlace: @escaping (CatalogPiece) -> Void) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: Space.m)], spacing: Space.m) {
+            ForEach(rows, id: \.piece.id) { row in
+                PieceCard(piece: row.piece, units: units, room: room, fits: row.fits,
+                          onDetails: { afterCatalogue { detailPiece = row.piece } }) { onPlace(row.piece) }
+            }
+        }
+    }
+
     private func emptyCatalogueText(allCount: Int) -> String {
         if searching && allCount == 0 { return "No furniture matches “\(search.trimmed)”." }
-        if filterTypes == [.custom] && !searching { return "Nothing of your own yet." }
         return filterCount > 0 ? "Nothing matches these filters." : "Nothing here yet."
     }
 
@@ -1177,7 +1266,7 @@ private struct PieceDetailSheet: View {
                     }
 
                     HStack(alignment: .firstTextBaseline) {
-                        Text(piece.brand ?? (piece.source == .custom ? "Your own piece" : piece.credit == nil ? "Already here" : piece.style))
+                        Text(piece.brand ?? (piece.source == .custom ? "Custom piece" : piece.credit == nil ? "Already here" : piece.style))
                             .font(.sectionTitle)
                         Spacer()
                         Text(units.dims(piece.w, piece.d, piece.h)).foregroundStyle(Color.textSecondary)
@@ -1235,7 +1324,7 @@ private struct PieceDetailSheet: View {
     }
 }
 
-/// "Your own piece": a thing you already own or plan to buy, by its size.
+/// "Custom piece": a thing you already own or plan to buy, by its size.
 private struct CustomPieceSheet: View {
     let units: UnitSystem
     var onSave: (String, Double, Double, Double) -> Void
@@ -1265,7 +1354,7 @@ private struct CustomPieceSheet: View {
                 .padding(Space.page)
             }
             .appSheet()
-            .appNavigation("Your own piece")
+            .appNavigation("Custom piece")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
         .presentationDetents([.large])
@@ -1352,15 +1441,13 @@ private struct ReactNoteSheet: View {
                 Button("Send") { onSend(text.trimmed); dismiss() }
                     .buttonStyle(.app)
                     .disabled(text.trimmed.isEmpty)
-                Spacer()
             }
             .padding(Space.page)
-            .appSheet()
+            .fittedSheet(extra: sheetNavBarHeight)
             .appNavigation("One thing")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .onAppear { text = initial }
         }
-        .presentationDetents([.medium])
     }
 }
 
@@ -1470,11 +1557,9 @@ private struct SharePlanSheet: View {
                 }
                 .buttonStyle(.app(.primary))
             }
-            Spacer(minLength: 0)
         }
         .padding(Space.page)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .appSheet()
-        .presentationDetents([.height(260)])
+        .fittedSheet()
     }
 }

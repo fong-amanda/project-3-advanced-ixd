@@ -200,7 +200,7 @@ struct ConfirmSheet: View {
     var onCancel: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
+        FittedSheet {
             Text(title).textRole(.screenTitle).accessibilityAddTraits(.isHeader)
             Text(message).textRole(.body)
             Button(confirmTitle, role: .destructive, action: onConfirm)
@@ -208,13 +208,43 @@ struct ConfirmSheet: View {
                 .padding(.top, Space.s)
             Button("Cancel", action: onCancel)
                 .buttonStyle(.app(.neutral))
-            Spacer(minLength: 0)
         }
-        .fixedSize(horizontal: false, vertical: false)
-        .padding(Space.page)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .appSheet()
-        .presentationDetents([.height(340)])
+    }
+}
+
+/// A short sheet from the bottom, as tall as what's in it: a title, a line or two and buttons.
+/// Shared by the confirmations and the room's ⋯ options so they look the same.
+struct FittedSheet<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.l) { content }
+            .padding(Space.page)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fittedSheet()
+    }
+}
+
+extension View {
+    /// Sizes the sheet to its content, measured, instead of a fixed height with space left over.
+    /// `extra` is for what sits outside the measured content, such as a navigation bar.
+    func fittedSheet(extra: CGFloat = 0) -> some View { modifier(FittedSheetHeight(extra: extra)) }
+}
+
+/// Height of an inline navigation bar at the top of a sheet, for `fittedSheet(extra:)`.
+let sheetNavBarHeight: CGFloat = 56
+
+private struct FittedSheetHeight: ViewModifier {
+    var extra: CGFloat
+    @State private var height: CGFloat = 300
+
+    func body(content: Content) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .appSheet()
+            .presentationDetents([.height(height + extra)])
     }
 }
 

@@ -104,6 +104,37 @@ enum DesignActions {
         touch(design, sync: sync)
     }
 
+    /// "Hide": takes a real item out of this layout without touching Sort. It stays listed
+    /// under Hidden (the eye button on the picture) and can be shown again where it was.
+    static func hide(_ item: Item, in design: Design, at entry: PlanEntry, sync: SyncEngine) {
+        if let p = design.livePlacements.first(where: { $0.itemId == item.id }) {
+            p.hidden = true
+            p.updatedAt = .now
+            sync.save(p)
+        } else {
+            let p = DesignPlacement(design: design, itemId: item.id, xCm: entry.xCm, zCm: entry.zCm,
+                                    yawDeg: entry.yawDeg, hidden: true)
+            sync.insert(p)
+            sync.save(p)
+        }
+        touch(design, sync: sync)
+    }
+
+    /// "Show": the item returns to this layout, where it was before it was hidden.
+    static func unhide(_ item: Item, in design: Design, sync: SyncEngine) {
+        for p in design.livePlacements where p.itemId == item.id && p.hidden {
+            // Never moved before hiding: drop the change so it's simply where it is.
+            if p.xCm == item.xCm && p.zCm == item.zCm && p.yawDeg == item.yawDeg {
+                p.deletedAt = .now
+            } else {
+                p.hidden = false
+            }
+            p.updatedAt = .now
+            sync.save(p)
+        }
+        touch(design, sync: sync)
+    }
+
     static func remove(_ placement: DesignPlacement, sync: SyncEngine) {
         placement.deletedAt = .now
         sync.save(placement)

@@ -32,6 +32,11 @@ struct HomeView: View {
         }
         .pageBackground()
         .roomRemoval(deleting: $deleting, leaving: $leaving)
+        // ⋯ opens the room's options as a sheet, like the confirmation that may follow it.
+        .sheet(isPresented: Binding(get: { optionsFor != nil }, set: { if !$0 { optionsFor = nil } }),
+               onDismiss: runPendingOption) {
+            if let room = optionsFor { optionsSheet(room) }
+        }
         .undoBanner(Bindable(router).archiveUndo, text: "Room archived") { undo in
             guard let room = rooms.first(where: { $0.id == undo.roomId }) else { return }
             withMotion(reduceMotion: reduceMotion) { sync.setArchived(room, false) }
@@ -80,6 +85,9 @@ struct HomeView: View {
     }
     @State private var deleting: Room?
     @State private var leaving: Room?
+    /// The room whose ⋯ options are open, and what was chosen (run once the sheet has gone).
+    @State private var optionsFor: Room?
+    @State private var pendingOption: (() -> Void)?
     @State private var cardWidth: CGFloat = 350
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -104,9 +112,9 @@ struct HomeView: View {
         .overlay(alignment: .topTrailing) { moreButton(room) }
     }
 
-    /// "⋯" in the card's corner: the same menu as touch and hold, for people who don't know about it.
+    /// "⋯" in the card's corner: the same choices as touch and hold, as a sheet.
     private func moreButton(_ room: Room) -> some View {
-        Menu { menu(room) } label: {
+        Button { optionsFor = room } label: {
             Image(systemName: "ellipsis")
                 .font(.bodyStrong)
                 .dynamicTypeSize(...Size.iconTypeLimit)
@@ -119,7 +127,45 @@ struct HomeView: View {
         // Sits inside the photo tile's corner (card padding + a small inset, less the extra hit area).
         .padding(.top, Space.xl + Space.xs - Space.s)
         .padding(.trailing, Space.xl + Space.xs - Space.s)
+        .buttonStyle(.plain)
         .accessibilityLabel("Options for \(room.name)")
+    }
+
+    /// Archive (or Unarchive), then Delete for the host or Leave for the guest, then Cancel.
+    private func optionsSheet(_ room: Room) -> some View {
+        FittedSheet {
+            Text(room.name).textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+            if room.archived {
+                Button { choose { sync.setArchived(room, false) } } label: { Label("Unarchive", systemImage: "tray.and.arrow.up") }
+                    .buttonStyle(.app(.neutral))
+            } else {
+                Button { choose { archive(room) } } label: { Label("Archive", systemImage: "archivebox") }
+                    .buttonStyle(.app(.neutral))
+            }
+            if room.role(of: sync.userId) == .host {
+                Button(role: .destructive) { choose { deleting = room } } label: { Label("Delete room", systemImage: "trash") }
+                    .buttonStyle(.app(.destructive))
+            } else {
+                Button(role: .destructive) { choose { leaving = room } } label: {
+                    Label("Leave room", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+                .buttonStyle(.app(.destructive))
+            }
+            Button("Cancel") { optionsFor = nil }
+                .buttonStyle(.app(.neutral))
+        }
+    }
+
+    /// Closes the options; the choice runs after, so a confirmation can open in its place.
+    private func choose(_ action: @escaping () -> Void) {
+        pendingOption = action
+        optionsFor = nil
+    }
+
+    private func runPendingOption() {
+        let action = pendingOption
+        pendingOption = nil
+        action?()
     }
 
     /// Short labels; the explanation is in the confirmation (Delete) or the undo banner (Archive).
@@ -206,12 +252,10 @@ struct AddRoomSheet: View {
                     router.joinRequest = JoinRequest(code: "")
                 }
             }
-            Spacer(minLength: 0)
         }
         .padding(Space.page)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .appSheet()
-        .presentationDetents([.height(296)])
+        .fittedSheet()
     }
 
     private func row(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {

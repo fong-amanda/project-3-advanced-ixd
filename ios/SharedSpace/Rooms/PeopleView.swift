@@ -270,15 +270,13 @@ struct MyNameSheet: View {
                 }
                 .buttonStyle(.app)
                 .disabled(name.trimmed.isEmpty || name.trimmed == current || busy)
-                Spacer()
             }
             .padding(Space.page)
-            .appSheet()
+            .fittedSheet(extra: sheetNavBarHeight)
             .appNavigation("Your name")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .onAppear { name = current }
         }
-        .presentationDetents([.medium])
     }
 
     private func save() async {
@@ -322,10 +320,9 @@ struct AddGuestSheet: View {
                 Button(name.trimmed.isEmpty ? "Add person" : "Add \(name.trimmed)", action: save)
                     .buttonStyle(.app)
                     .disabled(name.trimmed.isEmpty)
-                Spacer()
             }
             .padding(Space.page)
-            .appSheet()
+            .fittedSheet(extra: sheetNavBarHeight)
             .appNavigation(room.hasGuest ? "Change their name" : "Invite someone")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .onAppear {
@@ -334,7 +331,6 @@ struct AddGuestSheet: View {
                 if items.contains(where: { $0.owner == .guest }) { things = .mixed }
             }
         }
-        .presentationDetents([.medium])
     }
 
     private func save() {
@@ -381,16 +377,10 @@ struct InviteSheet: View {
                             .lineLimit(4...10)
                             .textFieldStyle(.appArea)
                     }
-                    HStack(spacing: Space.m) {
-                        ShareLink(item: message) { Label("Send", systemImage: "paperplane") }
-                            .buttonStyle(.app)
-                            .simultaneousGesture(TapGesture().onEnded { markInvited() })
-                        Button {
-                            UIPasteboard.general.string = message
-                            copied = true
-                            markInvited()
-                        } label: { Label(copied ? "Copied" : "Copy message", systemImage: "doc.on.doc") }
-                            .buttonStyle(.app(.neutral))
+                    // Side by side while both labels fit on one line; stacked at larger text sizes.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Space.m) { sendButton; copyButton }
+                        VStack(spacing: Space.s) { sendButton; copyButton }
                     }
                 }
                 .padding(Space.page)
@@ -400,6 +390,21 @@ struct InviteSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { if message.isEmpty { message = defaultMessage } }
         }
+    }
+
+    private var sendButton: some View {
+        ShareLink(item: message) { Label("Send", systemImage: "paperplane").lineLimit(1) }
+            .buttonStyle(.app)
+            .simultaneousGesture(TapGesture().onEnded { markInvited() })
+    }
+
+    private var copyButton: some View {
+        Button {
+            UIPasteboard.general.string = message
+            copied = true
+            markInvited()
+        } label: { Label(copied ? "Copied" : "Copy message", systemImage: "doc.on.doc").lineLimit(1) }
+            .buttonStyle(.app(.neutral))
     }
 
     private func markInvited() {

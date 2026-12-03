@@ -131,7 +131,7 @@ enum Catalogue {
         if parts.first == "custom", parts.count == 5,
            let w = Double(parts[2]), let d = Double(parts[3]), let h = Double(parts[4]) {
             return CatalogPiece(id: catalogId, category: .custom, kind: .other, name: parts[1], w: w, d: d, h: h,
-                                price: 0, style: "Your own", colorHex: "#B8A58C", source: .custom)
+                                price: 0, style: "Custom", colorHex: "#B8A58C", source: .custom)
         }
         return nil
     }

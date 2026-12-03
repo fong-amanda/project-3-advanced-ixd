@@ -215,12 +215,10 @@ struct ShapeEditor: View {
         VStack(alignment: .leading, spacing: Space.l) {
             Text(title).textRole(.screenTitle).accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) { content() }
-            Spacer(minLength: 0)
         }
         .padding(Space.page)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .appSheet()
-        .presentationDetents([.height(CGFloat(132 + rows * 82))])
+        .fittedSheet()
     }
 
     private func choiceRow(_ glyph: PlanGlyph.Kind, _ title: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
@@ -481,12 +479,10 @@ struct ShapeEditor: View {
                     shapeTile(preset, on: current == preset)
                 }
             }
-            Spacer(minLength: 0)
         }
         .padding(Space.page)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .appSheet()
-        .presentationDetents([.height(400)])
+        .fittedSheet()
     }
 
     private func shapeTile(_ preset: RoomShape.Preset, on: Bool) -> some View {

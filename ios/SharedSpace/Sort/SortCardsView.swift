@@ -144,14 +144,12 @@ private struct NotePrompt: View {
                     dismiss()
                 }
                 .buttonStyle(.app)
-                Spacer()
             }
             .padding(Space.page)
-            .appSheet()
+            .fittedSheet(extra: sheetNavBarHeight)
             .appNavigation("Add a note")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .onAppear { text = item.note }
         }
-        .presentationDetents([.medium])
     }
 }

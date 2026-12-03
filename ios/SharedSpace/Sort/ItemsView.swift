@@ -1734,12 +1734,10 @@ struct SortView: View {
                     }
                 }
             }
-            Spacer(minLength: 0)
         }
         .padding(Space.page)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .appSheet()
-        .presentationDetents([.height(CGFloat(132 + 82 * ((onPhoto ? 1 : 0) + (canAddPhoto ? 1 : 0))))])
+        .fittedSheet()
     }
 
     private func addRow(_ title: String, detail: String, symbol: String, action: @escaping () -> Void) -> some View {

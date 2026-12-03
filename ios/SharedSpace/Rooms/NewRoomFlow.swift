@@ -798,12 +798,10 @@ struct NewRoomFlow: View {
                 dismiss()
             }
             .buttonStyle(.app(.neutral))
-            Spacer(minLength: 0)
         }
         .padding(Space.page)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .appSheet()
-        .presentationDetents([.height(340)])
+        .fittedSheet()
     }
 
     /// Stores the setup as it stands (no room is made) and closes. A LiDAR scan can't be stored:

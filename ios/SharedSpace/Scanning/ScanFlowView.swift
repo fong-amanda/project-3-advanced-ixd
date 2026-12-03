@@ -343,12 +343,10 @@ private struct ScanReview: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Spacer(minLength: 0)
         }
         .padding(Space.page)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .appSheet()
-        .presentationDetents([.height(132 + 82 * 4)])
+        .fittedSheet()
     }
 
     private var editorSheet: some View {

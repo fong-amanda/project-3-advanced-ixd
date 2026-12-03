@@ -119,12 +119,10 @@ private struct PhotoSourcePicker: ViewModifier {
                             row(extras[n].title, symbol: extras[n].symbol) { nextExtra = n; isPresented = false }
                         }
                     }
-                    Spacer(minLength: 0)
                 }
                 .padding(Space.page)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .appSheet()
-                .presentationDetents([.height(CGFloat(132 + 82 * ((CameraPicker.isAvailable ? 2 : 1) + extras.count)))])
+                .fittedSheet()
             }
             .photoLibraryImport(isPresented: $showLibrary, onPick: onPick)
             .fullScreenCover(isPresented: $showCamera) { CameraPicker(onPick: onPick).ignoresSafeArea() }
