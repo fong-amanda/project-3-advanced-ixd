@@ -1081,3 +1081,1115 @@ private struct ScrollViewFinder: UIViewRepresentable {
         }
     }
 }
+
+// MARK: - Sort tab (reworked)
+
+/// Sort tab. Swipe between the room's photos; under each one are that photo's objects, split by
+/// whose turn it is. Tapping an object opens one sheet for its decision, owner and asking.
+/// "Select several" gives a few objects the same decision at once.
+struct SortView: View {
+    let room: Room
+    @Environment(SyncEngine.self) private var sync
+    @Environment(RoomSession.self) private var session
+    @Environment(Router.self) private var router
+    @Environment(\.captureConsent) private var consent
+    @Query private var items: [Item]
+
+    /// What the swipe is showing: one of the room's photos, the objects that aren't on any
+    /// photo (scanned, or added without a pin), or the "Add a photo" tile at the end.
+    enum Page: Hashable { case model, photo(Int), other, add }
+    enum Turn: Hashable { case mine, theirs, decided }
+
+    @State private var page: Page = .photo(0)
+    /// The picture shows the room in 3D instead of its photos.
+    @State private var show3D = false
+    @State private var fullScreen3D = false
+    @State private var turn: Turn = .mine
+    @State private var opened: Opened?
+    @State private var selecting = false
+    @State private var selectedIds: Set<UUID> = []
+    @State private var showAdd = false
+    @State private var showPhotoSources = false
+    @State private var showAddItems = false
+    @State private var findIn: PhotoToSearch?
+    /// A pin being added by hand, while it's dragged onto the object.
+    @State private var placing: CGPoint?
+    @State private var placingId = UUID()
+    @State private var naming: NewPin?
+    @State private var showSummary = false
+
+    /// The list an object was opened from, so "Save and next" walks the same list.
+    struct Opened: Identifiable {
+        let id = UUID()
+        let queue: [Item]
+        let start: Int
+    }
+
+    private struct PhotoToSearch: Identifiable {
+        let id = UUID()
+        let index: Int
+        let image: UIImage
+    }
+
+    private struct NewPin: Identifiable {
+        let id = UUID()
+        let point: CGPoint
+        let photo: Int
+        let picture: UIImage?
+    }
+
+    init(room: Room) {
+        self.room = room
+        _items = Query(Item.live(in: room.id))
+    }
+
+    private var context: RoomContext { session.context(room, userId: sync.userId) }
+    private var me: Role { context.me }
+    private var photos: [Int] { RoomPhotos.available(room, revision: sync.photoRevision) }
+    /// Things this person answers for (the progress line counts these).
+    private var relevant: [Item] { me == .guest ? SortRules.items(Array(items), belongingTo: .guest) : Array(items) }
+    private var openCount: Int { relevant.filter { !$0.isDecided }.count }
+    /// One number per object, the same on its pin and its row.
+    private var numbers: [UUID: Int] {
+        Dictionary(uniqueKeysWithValues: items.enumerated().map { ($1.id, $0 + 1) })
+    }
+
+    private func isOnAPhoto(_ item: Item) -> Bool { item.hasPin && photos.contains(item.pinPhoto) }
+
+    private var pages: [Page] {
+        var all: [Page] = photos.map { Page.photo($0) }
+        if photos.isEmpty || items.contains(where: { !isOnAPhoto($0) }) { all.append(.other) }
+        if context.canEditRoom && room.photoCount < Room.maxPhotos { all.append(.add) }
+        return all
+    }
+
+    /// What the picture shows: the 3D room while the switch is on 3D, otherwise the swipe's page.
+    private var current: Page {
+        if show3D && !items.isEmpty { return .model }
+        return pages.contains(page) ? page : (pages.first ?? .other)
+    }
+    private var swipePage: Page { pages.contains(page) ? page : (pages.first ?? .other) }
+
+    private func objects(on page: Page) -> [Item] {
+        switch page {
+        case .model: Array(items)
+        case .photo(let i): items.filter { $0.hasPin && $0.pinPhoto == i }
+        case .other: items.filter { !isOnAPhoto($0) }
+        case .add: []
+        }
+    }
+
+    private func turn(of item: Item) -> Turn {
+        if item.isDecided { return .decided }
+        return SortRules.rank(item, me: me, in: room) <= 1 ? .mine : .theirs
+    }
+
+    private var shown: [Item] { objects(on: current).filter { turn(of: $0) == turn } }
+
+    var body: some View {
+        Group {
+            if items.isEmpty && photos.isEmpty {
+                emptyState
+            } else {
+                content
+            }
+        }
+        .pageBackground()
+        .roomChrome(room)
+        .sheet(item: $opened) { open in
+            SortObjectSheet(room: room, queue: open.queue, start: open.start, numbers: numbers)
+        }
+        .sheet(isPresented: $showAdd) { addSheet }
+        .sheet(item: $naming) { pin in
+            NamePinSheet(picture: pin.picture) { name in addPinned(name, at: pin) }
+        }
+        .sheet(item: $findIn) { target in
+            DetectionReviewSheet(image: target.image, existing: existingThings(on: target.index),
+                                 ownerChoices: ownerChoices, defaultOwner: SortActions.defaultOwner(in: room, items: Array(items))) { chosen, owner in
+                addSuggestions(chosen, photo: target.index, owner: owner)
+            }
+        }
+        .sheet(isPresented: $showSummary) {
+            SortSummarySheet(items: relevant, room: room, me: me) { router.roomTab = room.planEnabled ? .plan : .room }
+        }
+        .photoSourcePicker(isPresented: $showPhotoSources) { image in addPhoto(image) }
+        .onChange(of: openCount) { old, new in
+            if old > 0 && new == 0 && !relevant.isEmpty { showSummary = true }
+        }
+        .onAppear { openRequestedTurn() }
+        .fullScreenCover(isPresented: $fullScreen3D) {
+            SortRoomFullScreen(room: room, items: Array(items), numbers: numbers)
+        }
+    }
+
+    /// The People tab's "Waiting" rows open Sort on the pill they're about, and on a photo that
+    /// has such an object.
+    private func openRequestedTurn() {
+        guard let wanted = session.openSortTurn else { return }
+        session.openSortTurn = nil
+        turn = wanted
+        if let first = pages.first(where: { p in objects(on: p).contains { turn(of: $0) == wanted } }) { page = first }
+    }
+
+    // MARK: Page
+
+    private var content: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.l) {
+                    progress
+                    carousel
+                    if current != .model { dotsRow }
+                    if current != .add {
+                        turnPills
+                        listHeader.id("list")
+                        list
+                    }
+                }
+                .pagePadding()
+            }
+            .safeAreaInset(edge: .bottom) { bottomBar }
+            // Selecting brings the list to the top, so the decisions bar doesn't cover its rows.
+            .onChange(of: selecting) { _, on in
+                if on { withAnimation { proxy.scrollTo("list", anchor: .top) } }
+            }
+            .onChange(of: selectedIds.isEmpty) { _, empty in
+                guard selecting, !empty else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    withAnimation { proxy.scrollTo("list", anchor: .top) }
+                }
+            }
+        }
+    }
+
+    private var progress: some View {
+        let done = relevant.filter(\.isDecided).count
+        return VStack(alignment: .leading, spacing: Space.s) {
+            Text("\(done) of \(relevant.count) sorted").textRole(.bodyStrong)
+            ProgressBar(value: relevant.isEmpty ? 0 : Double(done) / Double(relevant.count))
+        }
+    }
+
+    // MARK: Photos
+
+    private var carousel: some View {
+        Group {
+            if current == .model {
+                // More height than a photo, so the room is easy to see.
+                slide(.model)
+                    .frame(height: Size.cardImageMax * 1.5)
+                    .overlay(alignment: .bottomTrailing) {
+                        IconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen", filled: true) {
+                            fullScreen3D = true
+                        }
+                        .padding(Space.s)
+                    }
+            } else {
+                TabView(selection: Binding(get: { swipePage }, set: { new in
+                    page = new
+                    selecting = false
+                    selectedIds = []
+                    placing = nil
+                })) {
+                    ForEach(pages, id: \.self) { p in
+                        slide(p).tag(p)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                // Same height as the 3D room, so the page doesn't jump when switching.
+                .frame(height: Size.cardImageMax * 1.5)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if !items.isEmpty && placing == nil { viewSwitch.padding(Space.s) }
+        }
+    }
+
+    /// "Photos | 3D" on the picture it changes. The selected side is solid sage.
+    private var viewSwitch: some View {
+        HStack(spacing: 0) {
+            switchSide("Photos", isOn: !show3D) { show3D = false }
+            switchSide("3D", isOn: show3D) { show3D = true }
+        }
+        .padding(Space.xs / 2)
+        .background(Color.surface, in: Capsule())
+        .elevation(.card)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Show")
+    }
+
+    private func switchSide(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation {
+                action()
+                selecting = false
+                selectedIds = []
+            }
+        } label: {
+            Text(title)
+                .font(.detailStrong)
+                .foregroundStyle(isOn ? Color.onAccent : Color.textPrimary)
+                .padding(.horizontal, Space.m)
+                .frame(minHeight: Size.tapTarget - Space.s)
+                .background(isOn ? Color.accent : Color.clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? [.isSelected] : [])
+    }
+
+    @ViewBuilder private func slide(_ p: Page) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.cardLarge, style: .continuous)
+        switch p {
+        case .model:
+            // The same 3D room as the Redesign tab. Tapping a piece opens it, like tapping a pin.
+            RoomModelView(room: room, entries: DesignResolver.resolve(items: Array(items), design: nil, room: room).entries,
+                          showsLeavingLabels: false, selectedId: nil) { id in if let id { tapPin(id) } }
+                .background(Color.stage)
+                .clipShape(shape)
+        case .photo(let i):
+            if let image = RoomPhotos.image(roomId: room.id, index: i, revision: sync.photoRevision) {
+                PhotoWithPins(image: image, pins: pins(on: i),
+                              onTapPin: { id in tapPin(id) },
+                              onTapPhoto: context.canEditRoom ? { point in placing = point } : nil,
+                              onMovePin: { id, point in movePin(id, to: point, photo: i) },
+                              fill: true)
+                    .clipShape(shape)
+            } else {
+                shape.fill(Color.surfaceMuted)
+            }
+        case .other:
+            VStack(spacing: Space.s) {
+                Image(systemName: "square.dashed").font(.screenTitle).accessibilityHidden(true)
+                Text("Not in a photo").font(.bodyStrong)
+            }
+            .foregroundStyle(Color.iconNeutral)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(shape.fill(Color.surface))
+        case .add:
+            Button { consent { showPhotoSources = true } } label: {
+                VStack(spacing: Space.s) {
+                    Image(systemName: "plus").font(.screenTitle)
+                    Text("Add a photo").font(.bodyStrong)
+                }
+                .foregroundStyle(Color.iconNeutral)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(shape.strokeBorder(Color.outline, style: StrokeStyle(lineWidth: Stroke.regular, dash: Stroke.dashed)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+        }
+    }
+
+    private func pins(on photo: Int) -> [PhotoPin] {
+        var all: [PhotoPin] = items.compactMap { item in
+            guard item.pinPhoto == photo, let point = item.pin(on: photo) else { return nil }
+            return PhotoPin(id: item.id, number: numbers[item.id] ?? 0, label: item.name, point: point,
+                            mark: item.isDecided ? .confirmed : nil)
+        }
+        if let placing, current == .photo(photo) {
+            all.append(PhotoPin(id: placingId, number: items.count + 1, label: "Drag onto the object", point: placing,
+                                isSelected: true, spokenLabel: "New pin. Drag it onto the object.", highlight: .attention))
+        }
+        return all
+    }
+
+    private func tapPin(_ id: UUID) {
+        guard id != placingId, let item = items.first(where: { $0.id == id }) else { return }
+        if selecting {
+            toggleSelected(item)
+        } else {
+            let queue = objects(on: current)
+            opened = Opened(queue: queue, start: queue.firstIndex { $0.id == id } ?? 0)
+        }
+    }
+
+    private func movePin(_ id: UUID, to point: CGPoint, photo: Int) {
+        if id == placingId {
+            placing = point
+        } else if context.canEditRoom, let item = items.first(where: { $0.id == id }) {
+            SortActions.setPin(point, photo: photo, for: item, sync: sync)
+        }
+    }
+
+    /// Which photo, as dots; and the one way to add, beside the photo it adds to.
+    private var dotsRow: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                ForEach(pages, id: \.self) { p in
+                    // Tapping a dot goes to its page (the 3D room turns under a finger, so it
+                    // can't be swiped away from). The room's dot is a square.
+                    Button {
+                        withAnimation { page = p }
+                        selecting = false
+                        selectedIds = []
+                        placing = nil
+                    } label: {
+                        RoundedRectangle(cornerRadius: p == .model ? 2 : 4, style: .continuous)
+                            .fill(p == current ? Color.accent : Color.trackOnMuted)
+                            .frame(width: p == current ? 18 : (p == .model ? 8 : 7), height: p == .model ? 8 : 7)
+                            .frame(minWidth: 22, minHeight: Size.tapTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(dotLabel(p))
+                    .accessibilityAddTraits(p == current ? [.isSelected] : [])
+                }
+            }
+            if context.canEditRoom && current != .add {
+                HStack {
+                    Spacer()
+                    Button { showAdd = true } label: { Label("Add", systemImage: "plus") }
+                        .font(.buttonCompact)
+                        .foregroundStyle(Color.accent)
+                        .frame(minHeight: Size.tapTarget)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Add to this room")
+                }
+            }
+        }
+        .frame(minHeight: Size.tapTarget)
+    }
+
+    private func dotLabel(_ p: Page) -> String {
+        switch p {
+        case .model: "3D room"
+        case .photo(let i): "Photo \((photos.firstIndex(of: i) ?? 0) + 1)"
+        case .other: "Not in a photo"
+        case .add: "Add a photo"
+        }
+    }
+
+    // MARK: Whose turn
+
+    private var theirsTitle: String {
+        me == .host && !room.hasGuest ? "Someone else" : room.name(of: me.other)
+    }
+
+    private var turnPills: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            SectionLabel("Waiting on")
+            HStack(spacing: Space.s) {
+                pill(.mine, "You")
+                pill(.theirs, theirsTitle)
+                pill(.decided, "Decided", symbol: "checkmark")
+            }
+        }
+    }
+
+    /// Three equal pills on one line, each with how many of this photo's objects it holds.
+    private func pill(_ t: Turn, _ title: String, symbol: String? = nil) -> some View {
+        let count = objects(on: current).filter { turn(of: $0) == t }.count
+        return Button {
+            turn = t
+            selecting = false
+            selectedIds = []
+        } label: {
+            HStack(spacing: Space.xs) {
+                if let symbol { Image(systemName: symbol).font(.badge).accessibilityHidden(true) }
+                Text(title).lineLimit(1).minimumScaleFactor(0.75)
+                if count > 0 { Text("\(count)").opacity(0.75) }
+            }
+            .padding(.horizontal, -Space.s)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(AppChipStyle(isSelected: turn == t))
+        .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
+        .accessibilityAddTraits(turn == t ? [.isSelected] : [])
+    }
+
+    // MARK: List
+
+    private var listTitle: String {
+        let n = shown.count
+        let objects = "\(n) \(n == 1 ? "object" : "objects")"
+        if case .photo(let i) = current, photos.count > 1 {
+            return "Photo \((photos.firstIndex(of: i) ?? 0) + 1) · \(objects)"
+        }
+        if current == .model { return "In the room · \(objects)" }
+        return current == .other && !photos.isEmpty ? "Not in a photo · \(objects)" : objects.prefix(1).uppercased() + objects.dropFirst()
+    }
+
+    private var listHeader: some View {
+        HStack(spacing: Space.m) {
+            Text(listTitle).textRole(.label).accessibilityAddTraits(.isHeader)
+            Spacer()
+            if !shown.isEmpty && !context.readOnly {
+                Button(selecting ? "Cancel" : "Select several") {
+                    selecting.toggle()
+                    selectedIds = []
+                }
+                .font(.buttonCompact)
+                .foregroundStyle(Color.accent)
+                .frame(minHeight: Size.tapTarget)
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder private var list: some View {
+        if shown.isEmpty {
+            Text(emptyText)
+                .textRole(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(Space.xl)
+                .card(padding: 0)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(Array(shown.enumerated()), id: \.element.id) { i, item in
+                    if i > 0 { Hairline(inset: Space.l) }
+                    row(item)
+                }
+            }
+            .card(padding: 0)
+        }
+    }
+
+    private var emptyText: String {
+        switch turn {
+        case .mine: "Nothing here for you to decide."
+        case .theirs: me == .host && !room.hasGuest ? "Nothing here is waiting to be shared." : "Nothing here is waiting for \(room.name(of: me.other))."
+        case .decided: "Nothing here is decided yet."
+        }
+    }
+
+    /// Number · picture · name, with its decision as a tag. The number becomes a tick once decided.
+    private func row(_ item: Item) -> some View {
+        Button { tapRow(item) } label: {
+            HStack(spacing: Space.m) {
+                if selecting {
+                    TickBadge(isOn: selectedIds.contains(item.id))
+                } else if item.isDecided {
+                    TickBadge(isOn: true)
+                } else {
+                    NumberBadge(number: numbers[item.id] ?? 0, size: Size.tick)
+                }
+                ItemThumb(item: item)
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(item.name).textRole(.bodyStrong).multilineTextAlignment(.leading)
+                    if item.isDecided {
+                        StatusTag(item: item, room: room, me: me)
+                    } else if item.askBy == me {
+                        Text("Asked \(room.name(of: me.other))").textRole(.secondary)
+                    } else if SortRules.isAskedOf(item, me: me), let by = item.askBy {
+                        Text("\(room.name(of: by)) asked you").textRole(.secondary)
+                    }
+                }
+                Spacer(minLength: Space.s)
+                if let owner = SortRules.ownerLabel(item, room: room, me: me) {
+                    AppTag(kind: .neutral, text: owner)
+                }
+                if !selecting { RowChevron() }
+            }
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.l)
+            .frame(minHeight: Size.row + Space.xl)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(SortRules.accessibilityName(item, room: room))
+        .accessibilityAddTraits(selecting && selectedIds.contains(item.id) ? [.isSelected] : [])
+        // Tapping the tick of a decided object clears its decision, so it goes back to be decided.
+        .overlay(alignment: .leading) {
+            if !selecting, item.isDecided, !context.readOnly, SortRules.canDecide(item, as: me, in: room) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation { SortActions.choose(item.status, for: item, as: me, in: room, sync: sync) }
+                } label: {
+                    Color.clear
+                        .frame(width: Space.l + Size.tick + Space.s)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear decision for \(item.name)")
+            }
+        }
+    }
+
+    private func tapRow(_ item: Item) {
+        if selecting {
+            toggleSelected(item)
+        } else {
+            let queue = shown
+            opened = Opened(queue: queue, start: queue.firstIndex { $0.id == item.id } ?? 0)
+        }
+    }
+
+    private func toggleSelected(_ item: Item) {
+        if selectedIds.contains(item.id) { selectedIds.remove(item.id) } else { selectedIds.insert(item.id) }
+    }
+
+    // MARK: Bottom bar
+
+    @ViewBuilder private var bottomBar: some View {
+        if let placing {
+            VStack(spacing: Space.m) {
+                Button("Cancel pin") { self.placing = nil }
+                    .buttonStyle(.app(.neutral))
+                Button("Name this object") { nameThePin(at: placing) }
+                    .buttonStyle(.app(.primary))
+            }
+            .padding(.horizontal, Space.page)
+            .padding(.vertical, Space.m)
+            .barBackground()
+        } else if selecting && !selectedIds.isEmpty {
+            bulkBar
+        }
+    }
+
+    /// "2 selected. What happens to them?" and the five decisions.
+    private var bulkBar: some View {
+        let n = selectedIds.count
+        return VStack(alignment: .leading, spacing: Space.m) {
+            Text("\(n) selected. What happens to \(n == 1 ? "it" : "them")?").textRole(.bodyStrong)
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(ItemStatus.decisions, id: \.self) { status in
+                    Button { applyToSelected(status) } label: {
+                        VStack(spacing: Space.xs) {
+                            Image(systemName: status.icon)
+                                .font(.button)
+                                .foregroundStyle(status.tone.icon)
+                                .frame(width: Size.tapTarget, height: Size.tapTarget)
+                                .background(status.tone.tint, in: Circle())
+                                .accessibilityHidden(true)
+                            Text(status.shortLabel)
+                                .font(.badge)
+                                .foregroundStyle(Color.textPrimary)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.75)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .card(padding: Space.l)
+        .padding(.horizontal, Space.m)
+        .padding(.bottom, Space.s)
+    }
+
+    /// Gives every selected object this decision (or suggests it, for someone else's objects).
+    private func applyToSelected(_ status: ItemStatus) {
+        for item in items where selectedIds.contains(item.id) {
+            if SortRules.canDecide(item, as: me, in: room) {
+                if item.status != status { SortActions.choose(status, for: item, as: me, in: room, sync: sync) }
+            } else if status != .unsure, !(item.suggestion == status && item.suggestedBy == me) {
+                SortActions.choose(status, for: item, as: me, in: room, sync: sync)
+            }
+        }
+        selecting = false
+        selectedIds = []
+    }
+
+    // MARK: Adding
+
+    /// One "Add", beside the photo: an object on this photo (a pin), or another photo of the room.
+    private var addSheet: some View {
+        let onPhoto: Bool = { if case .photo = current { return true } else { return false } }()
+        let canAddPhoto = room.photoCount < Room.maxPhotos
+        return VStack(alignment: .leading, spacing: Space.l) {
+            Text("Add to this room").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                if onPhoto {
+                    addRow("An object in this photo", detail: "Drop a pin on it and name it", symbol: "mappin.and.ellipse") {
+                        showAdd = false
+                        placing = CGPoint(x: 0.5, y: 0.5)
+                    }
+                }
+                if onPhoto && canAddPhoto { Hairline(inset: Size.iconCircle + Space.m) }
+                if canAddPhoto {
+                    addRow("Another photo of the room", detail: "The app finds the objects in it", symbol: "photo.on.rectangle") {
+                        showAdd = false
+                        // After this sheet has closed.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { consent { showPhotoSources = true } }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(Space.page)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appSheet()
+        .presentationDetents([.height(CGFloat(132 + 82 * ((onPhoto ? 1 : 0) + (canAddPhoto ? 1 : 0))))])
+    }
+
+    private func addRow(_ title: String, detail: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Space.m) {
+                IconCircle(symbol: symbol)
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(title).textRole(.bodyStrong)
+                    Text(detail).textRole(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.vertical, Space.m)
+            .frame(minHeight: Size.row + Space.l)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// A new room photo goes straight to its suggestions.
+    private func addPhoto(_ image: UIImage) {
+        let index = room.photoCount
+        guard let jpeg = image.jpegForUpload(), sync.savePhoto(jpeg, index: index, of: room) else { return }
+        page = .photo(index)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { findIn = PhotoToSearch(index: index, image: image) }
+    }
+
+    private func nameThePin(at point: CGPoint) {
+        guard case .photo(let i) = current else { return }
+        let box = CGRect(x: point.x - 0.1, y: point.y - 0.1, width: 0.2, height: 0.2)
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        let picture = RoomPhotos.image(roomId: room.id, index: i, revision: sync.photoRevision).flatMap { NewRoomFlow.crop($0, to: box) }
+        naming = NewPin(point: point, photo: i, picture: picture)
+    }
+
+    private func addPinned(_ name: String, at pin: NewPin) {
+        let all = Array(items)
+        let item = SortActions.addItem(name: name, category: ItemCategory.guess(from: name),
+                                       owner: SortActions.defaultOwner(in: room, items: all),
+                                       pin: pin.point, photo: pin.photo, to: room, existing: all, sync: sync)
+        if let picture = pin.picture {
+            ItemPhotos.save(picture, for: item)
+            sync.save(item)
+        }
+        placing = nil
+        turn = turn(of: item)
+    }
+
+    /// "Whose are these?" when objects are added in bulk. Only once there's a second person.
+    private var ownerChoices: [(owner: Owner, title: String)] {
+        guard room.hasGuest else { return [] }
+        return [(Owner(me), "Mine"), (Owner(me.other), SortRules.possessive(room.name(of: me.other))), (.shared, "Shared")]
+    }
+
+    private func existingThings(on photo: Int) -> [ExistingThing] {
+        items.map {
+            ExistingThing(id: $0.id, name: $0.name, category: $0.category, pin: $0.pin(on: photo),
+                          scanned: $0.source == .scanned, pinnedAnywhere: $0.hasPin)
+        }
+    }
+
+    /// Ticked suggestions: a scanned match gets its number on the photo; anything else is added.
+    private func addSuggestions(_ chosen: [DetectionSuggestion], photo: Int, owner: Owner) {
+        guard !chosen.isEmpty else { return }
+        var all = Array(items)
+        for s in chosen {
+            if let match = s.match, let item = all.first(where: { $0.id == match.id }) {
+                if item.name != s.name { item.name = s.name }
+                SortActions.setPin(s.pin, photo: photo, for: item, sync: sync)
+            } else {
+                let item = SortActions.addItem(name: s.name, category: s.category, owner: owner, pin: s.pin, photo: photo,
+                                               to: room, existing: all, sync: sync)
+                if let source = RoomPhotos.image(roomId: room.id, index: photo, revision: sync.photoRevision),
+                   let picture = NewRoomFlow.crop(source, to: s.box) {
+                    ItemPhotos.save(picture, for: item)
+                    sync.save(item)
+                }
+                all.append(item)
+            }
+        }
+        page = .photo(photo)
+    }
+
+    // MARK: Nothing yet
+
+    private var emptyState: some View {
+        ScrollView {
+            VStack(spacing: Space.xl) {
+                if context.canEditRoom {
+                    Button { showAddItems = true } label: {
+                        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                        VStack(spacing: Space.s) {
+                            Image(systemName: "plus").font(.screenTitle)
+                            Text("Add items").font(.bodyStrong)
+                        }
+                        .foregroundStyle(Color.iconNeutral)
+                        .frame(maxWidth: .infinity, minHeight: Size.row * 4)
+                        .overlay(shape.strokeBorder(Color.outline, style: StrokeStyle(lineWidth: Stroke.regular, dash: Stroke.dashed)))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableStyle())
+                } else {
+                    NoItemsYetView(context: context, message: "") {}
+                }
+            }
+            .padding(Space.page)
+        }
+        .addSheet("Add items", isPresented: $showAddItems, extras: emptyRows) { image in addPhoto(image) }
+    }
+
+    private var emptyRows: [AddSheetRow] {
+        var rows: [AddSheetRow] = []
+        if DeviceCapabilities.canScanRooms {
+            rows.append(AddSheetRow(title: "Scan the room", symbol: "viewfinder") { consent { session.showScan = true } })
+        }
+        rows.append(AddSheetRow(title: "Add by hand", symbol: "square.and.pencil") { session.addItem = AddItemRequest() })
+        return rows
+    }
+}
+
+/// One object: what happens to it, whose it is, and asking the other person. Opened from a list,
+/// and "Save and next" moves through that same list without closing.
+struct SortObjectSheet: View {
+    let room: Room
+    let queue: [Item]
+    let start: Int
+    let numbers: [UUID: Int]
+    @Environment(\.dismiss) private var dismiss
+    @Environment(SyncEngine.self) private var sync
+    @Environment(RoomSession.self) private var session
+    @State private var index: Int?
+    @State private var name = ""
+    @State private var renaming = false
+    @State private var confirmRemove = false
+    @State private var showAddGuest = false
+    @FocusState private var nameFocused: Bool
+
+    private var position: Int { min(max(index ?? start, 0), queue.count - 1) }
+    private var item: Item { queue[position] }
+    private var context: RoomContext { session.context(room, userId: sync.userId) }
+    private var me: Role { context.me }
+    private var canDecide: Bool { SortRules.canDecide(item, as: me, in: room) }
+    private var other: String { room.name(of: me.other) }
+    /// The next object in the list that hasn't been removed.
+    private var nextIndex: Int? {
+        ((position + 1)..<queue.count).first { queue[$0].deletedAt == nil }
+    }
+    /// A decision (or, for someone else's object, my suggestion) is set.
+    private var chosen: Bool {
+        canDecide ? item.isDecided : (item.suggestion != nil && item.suggestedBy == me)
+    }
+    private var asked: Bool { item.askBy == me }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.xl + Space.m) {
+                header
+                notes
+                VStack(alignment: .leading, spacing: Space.m) {
+                    SectionLabel(canDecide ? "What happens to it?" : "Suggest what to do")
+                    grid
+                    if asked {
+                        Text("\(other) sees this marked “Asked” and can decide it or reply.").textRole(.hint)
+                    }
+                }
+                if room.hasGuest || me == .guest || context.canEditRoom { ownerPicker }
+            }
+            .padding(Space.page)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        // Removing and moving on sit at the bottom, away from the choices.
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: Space.s) {
+                if SortActions.canRemove(item, context: context) {
+                    Button(role: .destructive) { confirmRemove = true } label: {
+                        HStack(spacing: Space.m) {
+                            Image(systemName: "trash").accessibilityHidden(true)
+                            Text("Remove object")
+                        }
+                        .font(.bodyText)
+                        .foregroundStyle(Color.danger)
+                        .frame(maxWidth: .infinity, minHeight: Size.tapTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button(primaryTitle) { advance() }
+                    .buttonStyle(.app(.primary))
+            }
+            .padding(.horizontal, Space.page)
+            .padding(.top, Space.m)
+            .padding(.bottom, Space.s)
+            .background(Color.surface)
+            .hidesWithKeyboard()
+        }
+        .disabled(context.readOnly)
+        .appSheet()
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .inviteFlow(isPresented: $showAddGuest, room: room, items: room.liveItems)
+        .sheet(isPresented: $confirmRemove) {
+            ConfirmSheet(title: "Remove \(item.name)?",
+                         message: "Use this for objects that aren’t really here.",
+                         confirmTitle: "Remove") {
+                confirmRemove = false
+                let next = nextIndex
+                SortActions.remove(item, sync: sync)
+                if let next { index = next } else { dismiss() }
+            } onCancel: { confirmRemove = false }
+        }
+    }
+
+    // MARK: Sections
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: Space.l) {
+            ItemThumb(item: item, size: Size.thumbnailLarge)
+            VStack(alignment: .leading, spacing: Space.xs) {
+                if renaming {
+                    TextField("", text: $name)
+                        .textFieldStyle(.app)
+                        .submitLabel(.done)
+                        .focused($nameFocused)
+                        .onSubmit(commitName)
+                        .accessibilityLabel("Object name")
+                } else {
+                    HStack(spacing: Space.s) {
+                        Text(item.name).textRole(.sectionTitle)
+                        if context.canEditRoom {
+                            Button {
+                                name = item.name
+                                renaming = true
+                                nameFocused = true
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .font(.buttonCompact)
+                                    .foregroundStyle(Color.iconNeutral)
+                                    .frame(width: Size.tapTarget, height: Size.tapTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Rename")
+                        }
+                    }
+                }
+                Text("Object \(numbers[item.id] ?? position + 1)").textRole(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder private var notes: some View {
+        if let s = item.suggestion, let by = item.suggestedBy, by != me, !item.isDecided {
+            NoteBar(text: "\(room.name(of: by)) suggests: \(s.shortLabel.lowercased())") {
+                if canDecide {
+                    Button("Use it") { SortActions.choose(s, for: item, as: me, in: room, sync: sync) }
+                        .frame(minHeight: Size.tapTarget)
+                }
+            }
+        }
+        if SortRules.isAskedOf(item, me: me), let by = item.askBy {
+            NoteBar(text: "\(room.name(of: by)) asked what you think should happen to this.")
+        }
+        if !canDecide, item.isDecided {
+            Text("\(room.name(of: item.decidedBy ?? item.owner.role ?? .host)) chose \(SortRules.statusText(item, room: room, me: me).lowercased()).")
+                .textRole(.secondary)
+        }
+    }
+
+    /// The decisions as tiles, three to a row, with "Ask" as the last one.
+    private var grid: some View {
+        let showsAsk = room.hasGuest && !item.isDecided && !SortRules.isAskedOf(item, me: me)
+        let columns = [GridItem(.flexible(), spacing: Space.s), GridItem(.flexible(), spacing: Space.s), GridItem(.flexible())]
+        return LazyVGrid(columns: columns, spacing: Space.s) {
+            ForEach(canDecide ? ItemStatus.decisions : ItemStatus.suggestions, id: \.self) { status in
+                let on = canDecide ? item.status == status : (item.suggestion == status && item.suggestedBy == me)
+                tile(tileLabel(status), symbol: status.icon, tone: status.tone, isOn: on) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    SortActions.choose(status, for: item, as: me, in: room, sync: sync)
+                }
+            }
+            if showsAsk {
+                askTile
+            }
+        }
+    }
+
+    private func tileLabel(_ status: ItemStatus) -> String {
+        guard status == .sendToOwner else { return status.shortLabel }
+        let to = item.owner.role ?? me
+        return to == me ? "Send to me" : "Send to \(room.name(of: to))"
+    }
+
+    private func tile(_ title: String, symbol: String, tone: Tone, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: Space.s) {
+                Image(systemName: symbol)
+                    .font(.button)
+                    .dynamicTypeSize(...Size.iconTypeLimit)
+                    .foregroundStyle(isOn ? Color.onAccent : tone.icon)
+                    .frame(width: Size.tapTarget, height: Size.tapTarget)
+                    .background(isOn ? Color.onAccent.opacity(0.18) : tone.tint, in: Circle())
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.detailStrong)
+                    .foregroundStyle(isOn ? Color.onAccent : Color.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, Space.xs)
+            .frame(maxWidth: .infinity, minHeight: 104)
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(isOn ? Color.accent : Color.surfaceMuted))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityAddTraits(isOn ? [.isSelected] : [])
+    }
+
+    /// Asking is an alternative to deciding, so it sits in the grid, outlined instead of filled.
+    private var askTile: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
+        return Button {
+            guard !asked else { return }
+            SortActions.ask(about: item, as: me, sync: sync)
+        } label: {
+            VStack(spacing: Space.s) {
+                Image(systemName: asked ? "checkmark.bubble" : "text.bubble")
+                    .font(.button)
+                    .dynamicTypeSize(...Size.iconTypeLimit)
+                    .frame(width: Size.tapTarget, height: Size.tapTarget)
+                    .accessibilityHidden(true)
+                Text(asked ? "Asked \(other)" : "Ask \(other)")
+                    .font(.detailStrong)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(asked ? Color.textSecondary : Color.textPrimary)
+            .padding(.horizontal, Space.xs)
+            .frame(maxWidth: .infinity, minHeight: 104)
+            .background(shape.fill(Color.surface))
+            .overlay(shape.strokeBorder(Color.outline, lineWidth: Stroke.regular))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+    }
+
+    private var ownerPicker: some View {
+        let named = room.hasGuest || me.other == .host
+        let choices: [(Owner, String)] = [
+            (Owner(me), "Mine"),
+            (Owner(me.other), named ? SortRules.possessive(other) : SortRules.someoneElses),
+            (.shared, "Shared"),
+        ]
+        let current: Owner = item.owner == .unassigned ? .host : item.owner
+        return VStack(alignment: .leading, spacing: Space.s) {
+            SectionLabel("Belongs to")
+            FlowLayout(spacing: Space.s) {
+                ForEach(choices, id: \.0) { choice in
+                    AppChip(title: choice.1, isSelected: current == choice.0) {
+                        SortActions.setOwner(choice.0, for: item, sync: sync)
+                    }
+                }
+            }
+            if item.isDecided && item.owner != .shared {
+                Text("Changing the owner clears the decision, so the new owner can decide.").textRole(.hint)
+            }
+            if SortRules.needsInvite(item, room: room) && context.canEditRoom {
+                Button("Invite to decide") { showAddGuest = true }
+                    .font(.detailStrong)
+                    .foregroundStyle(Color.accent)
+                    .frame(minHeight: Size.tapTarget)
+                    .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: Moving on
+
+    /// The button says what it does: the choice is kept and the next object opens, or this closes.
+    private var primaryTitle: String {
+        let more = nextIndex != nil
+        if chosen { return more ? "Save and next" : (canDecide ? "Save decision" : "Save suggestion") }
+        if asked { return more ? "Next object" : "Done" }
+        return more ? "Skip for now" : "Close"
+    }
+
+    private func advance() {
+        commitName()
+        if let next = nextIndex { index = next } else { dismiss() }
+    }
+
+    private func commitName() {
+        defer { renaming = false }
+        guard renaming, context.canEditRoom, !name.trimmed.isEmpty, name.trimmed != item.name else { return }
+        item.name = name.trimmed
+        sync.save(item)
+    }
+}
+
+/// Names a pin added by hand: the part of the photo under it, a field, and Save.
+private struct NamePinSheet: View {
+    let picture: UIImage?
+    var onSave: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespaces) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xl) {
+            HStack(alignment: .bottom, spacing: Space.l) {
+                if let picture {
+                    Image(uiImage: picture).resizable().scaledToFill()
+                        .frame(width: Size.thumbnailLarge + Space.m, height: Size.thumbnailLarge + Space.m)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous))
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: Space.s) {
+                    SectionLabel("Object name")
+                    TextField("", text: $text)
+                        .textFieldStyle(.app)
+                        .textInputAutocapitalization(.sentences)
+                        .submitLabel(.done)
+                        .focused($focused)
+                        .onSubmit(save)
+                        .accessibilityLabel("Object name")
+                }
+            }
+            Button("Save", action: save)
+                .buttonStyle(.app(.primary))
+                .disabled(trimmed.isEmpty)
+            Spacer(minLength: 0)
+        }
+        .padding(Space.page)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appSheet()
+        // Tall enough that the keyboard doesn't cover Save.
+        .presentationDetents([.fraction(0.75)])
+        .onAppear { focused = true }
+    }
+
+    private func save() {
+        guard !trimmed.isEmpty else { return }
+        onSave(trimmed)
+        dismiss()
+    }
+}
+
+/// The Sort tab's 3D room over the whole screen. Tapping a piece opens its sheet; ✕ goes back.
+private struct SortRoomFullScreen: View {
+    let room: Room
+    let items: [Item]
+    let numbers: [UUID: Int]
+    @Environment(\.dismiss) private var dismiss
+    @State private var opened: SortView.Opened?
+
+    var body: some View {
+        RoomModelView(room: room, entries: DesignResolver.resolve(items: items, design: nil, room: room).entries,
+                      showsLeavingLabels: false, selectedId: nil) { id in
+            guard let id, let index = items.firstIndex(where: { $0.id == id }) else { return }
+            opened = SortView.Opened(queue: items, start: index)
+        }
+        .ignoresSafeArea()
+        .background(Color.stage.ignoresSafeArea())
+        .overlay(alignment: .topLeading) {
+            BackButton(label: "Close", symbol: "xmark") { dismiss() }
+                .padding(.horizontal, Space.l)
+                .padding(.top, Space.s)
+        }
+        .sheet(item: $opened) { open in
+            SortObjectSheet(room: room, queue: open.queue, start: open.start, numbers: numbers)
+        }
+    }
+}

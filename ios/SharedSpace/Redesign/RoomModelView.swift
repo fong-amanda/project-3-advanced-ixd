@@ -20,6 +20,9 @@ struct RoomModelView: View {
     let room: Room
     let entries: [PlanEntry]
     var showGhosts = true
+    /// Name tags over leaving objects, and the line explaining see-through. Off on the Sort tab,
+    /// where the list under the room already says what happens to each object.
+    var showsLeavingLabels = true
     var selectedId: UUID?
     var onSelect: ((UUID?) -> Void)?
     /// Pieces that can be dragged and twisted, and where they end up (x, z in cm, yaw in degrees).
@@ -79,7 +82,7 @@ struct RoomModelView: View {
         let _ = ModelCache.shared.revision
         let scene = RoomScene(shape: room.shape, height: Double(room.heightCm), entries: drawn,
                               showGhosts: showGhosts, selectedId: selectedId, highlightId: highlightId, viewSize: viewSize,
-                              orbit: orbit)
+                              orbit: orbit, showsLeavingLabels: showsLeavingLabels)
         RealityView { content in
             content.camera = .virtual
             content.add(scene.build())
@@ -111,7 +114,7 @@ struct RoomModelView: View {
         .overlay(alignment: .bottomLeading) {
             if let m = moving, let e = drawn.first(where: { $0.id == m.id }) {
                 movingBar(e)
-            } else if !ghosts.isEmpty {
+            } else if !ghosts.isEmpty && showsLeavingLabels {
                 Label("See-through objects are leaving the room", systemImage: "eye.slash")
                     .font(.detailStrong)
                     .foregroundStyle(Color.textPrimary)
@@ -337,6 +340,7 @@ private struct RoomScene {
     var viewSize: CGSize = .zero
     /// Where the camera is: walls between it and the room are cut low, the far walls stand full height.
     var orbit = RoomModelView.Orbit()
+    var showsLeavingLabels = true
 
     private static let wallThickness: Float = 0.08
     private static let lipHeight: Float = 0.06
@@ -502,7 +506,7 @@ private struct RoomScene {
             let size: SIMD3<Float> = [max(Float(entry.widthCm / 100), m), max(h, m), max(Float(entry.depthCm / 100), m)]
             block.components.set(InputTargetComponent())
             block.components.set(CollisionComponent(shapes: [.generateBox(size: size)]))
-        } else {
+        } else if showsLeavingLabels {
             // Leaving: see-through and labelled with where it's going, never just tinted.
             let tag = label("\(entry.name) · \(entry.statusText ?? "leaving")")
             tag.position = [0, h / 2 + 0.18, 0]

@@ -50,7 +50,7 @@ enum ItemStatus: String, Codable, CaseIterable, Sendable {
         case .keep: "checkmark"
         case .keepMove: "arrow.right.square"
         case .sendToOwner: "shippingbox"
-        case .letGo: "xmark"
+        case .letGo: "gift"
         case .toss: "trash"
         case .unsure: "questionmark.circle"
         }
