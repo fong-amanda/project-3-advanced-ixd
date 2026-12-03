@@ -43,7 +43,7 @@ struct AddItemSheet: View {
                                     }
                                 }
                             }
-                            Text("Each thing has one number, so this moves its number to this photo.")
+                            Text("Each object has one number, so this moves its number to this photo.")
                                 .textRole(.hint)
                         }
                         SectionLabel("Or add something new")

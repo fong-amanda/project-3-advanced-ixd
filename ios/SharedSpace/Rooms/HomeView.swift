@@ -11,11 +11,15 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
+                #if DEBUG
                 if !sync.isShared { LocalOnlyNotice() }
-                if active.isEmpty {
+                #endif
+                if active.isEmpty && drafts.isEmpty {
                     emptyState
                 } else {
                     LazyVStack(spacing: Space.l) {
+                        // Setups saved part-way, newest first. Tapping one carries on from where it stopped.
+                        ForEach(drafts) { draft in draftCard(draft) }
                         ForEach(Array(active.enumerated()), id: \.element.id) { i, room in
                             card(room, tint: Theme.roomTints[i % Theme.roomTints.count])
                         }
@@ -43,6 +47,8 @@ struct HomeView: View {
             .plainToolbarBackground()
         }
         .floatingAction("New room") { router.showAddRoom = true }
+        .onAppear { drafts = SetupDrafts.all() }
+        .onChange(of: router.showNewRoom) { _, open in if !open { drafts = SetupDrafts.all() } }
         .refreshable { await sync.refresh() }
         #if DEBUG
         .fullScreenCover(isPresented: $showDesignSystem) { DesignSystemGallery() }
@@ -52,6 +58,26 @@ struct HomeView: View {
 
     @State private var showDesignSystem = false
     @State private var showArchived = false
+    @State private var drafts: [SetupDraft] = []
+
+    /// A draft looks like a room card that says "Draft". Touch and hold to delete it.
+    private func draftCard(_ draft: SetupDraft) -> some View {
+        Button {
+            router.resumeDraft = draft
+            router.showNewRoom = true
+        } label: {
+            RoomCard(name: draft.roomName.trimmingCharacters(in: .whitespaces).isEmpty ? "New room" : draft.roomName,
+                     plannedUse: "", status: "Draft", image: SetupDrafts.firstPhoto(draft))
+        }
+        .buttonStyle(PressableStyle())
+        .contextMenu {
+            Button("Delete draft", systemImage: "trash", role: .destructive) {
+                SetupDrafts.delete(draft.id)
+                drafts = SetupDrafts.all()
+            }
+        }
+        .accessibilityHint("Continues setting up this room")
+    }
     @State private var deleting: Room?
     @State private var leaving: Room?
     @State private var cardWidth: CGFloat = 350
@@ -143,17 +169,20 @@ struct HomeView: View {
         .padding(.top, Space.l)
     }
 
+    /// A dashed outline where the first room card will appear. Opens the same sheet as "New room".
     private var emptyState: some View {
-        VStack(spacing: Space.l) {
-            IconCircle(symbol: "house")
-            Text("No rooms yet").textRole(.cardTitle)
-            Button { router.showNewRoom = true } label: { Label("Add a room", systemImage: "plus") }
-                .buttonStyle(.app(.primary, width: .hug))
-            Button("I’m invited") { router.joinRequest = JoinRequest(code: "") }
-                .buttonStyle(.app(.neutral, size: .compact))
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+        return Button { router.showAddRoom = true } label: {
+            VStack(spacing: Space.s) {
+                Image(systemName: "plus").font(.screenTitle)
+                Text("Add your first room").font(.bodyStrong)
+            }
+            .foregroundStyle(Color.iconNeutral)
+            .frame(maxWidth: .infinity, minHeight: Size.row * 3)
+            .overlay(shape.strokeBorder(Color.outline, style: StrokeStyle(lineWidth: Stroke.regular, dash: Stroke.dashed)))
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity)
-        .card(padding: Space.xxxl, radius: Radius.cardLarge)
+        .buttonStyle(PressableStyle())
     }
 }
 
@@ -163,42 +192,41 @@ struct AddRoomSheet: View {
     @Environment(Router.self) private var router
 
     var body: some View {
-        NavigationStack {
-            List {
-                row("Create a room", detail: "Sort what’s inside, plan a new layout, or both", symbol: "plus") {
+        // Same build as every other choice sheet: a title, then one card of rows with chevrons.
+        VStack(alignment: .leading, spacing: Space.l) {
+            Text("Add a room").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                row("Create a room", symbol: "plus") {
                     dismiss()
                     router.showNewRoom = true
                 }
-                row("I’m invited", detail: "Join a room with the code someone sent you", symbol: "person.2") {
+                Hairline(inset: Size.iconCircle + Space.m)
+                row("I’m invited", symbol: "person.2") {
                     dismiss()
                     router.joinRequest = JoinRequest(code: "")
                 }
             }
-            .scrollContentBackground(.hidden)
-            .appSheet()
-            .appNavigation("Add a room")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
+            Spacer(minLength: 0)
         }
-        .presentationDetents([.medium])
+        .padding(Space.page)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appSheet()
+        .presentationDetents([.height(296)])
     }
 
-    private func row(_ title: String, detail: String, symbol: String, action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: Space.l) {
+            HStack(spacing: Space.m) {
                 IconCircle(symbol: symbol)
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text(title).textRole(.bodyStrong)
-                    Text(detail).textRole(.secondary)
-                }
+                Text(title).textRole(.bodyStrong)
                 Spacer()
                 RowChevron()
             }
-            .padding(.vertical, Space.s)
-            .frame(minHeight: Size.row)
+            .padding(.vertical, Space.m)
+            .frame(minHeight: Size.row + Space.l)
+            .contentShape(Rectangle())
         }
-        .listRowBackground(Color.surfaceMuted)
+        .buttonStyle(.plain)
     }
 }
 
@@ -211,6 +239,6 @@ struct LocalOnlyNotice: View {
             Image(systemName: "icloud.slash")
         }
         .foregroundStyle(Color.textSecondary)
-        .card(padding: Space.l)
+        .card(padding: Space.xl)
     }
 }

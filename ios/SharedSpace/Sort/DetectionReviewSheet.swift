@@ -1,298 +1,313 @@
 import SwiftUI
 
-/// "Find things in this photo": shows what on-device detection found as numbered pins on the photo,
-/// with one suggestion card at a time underneath. Nothing is added until the person confirms each
-/// one (they can rename or remove it too).
-///
-/// * The photo and the cards fit on one screen (no vertical scrolling) at normal text sizes; the
-///   photo gives up height so the card always fits. At accessibility text sizes it all scrolls.
-/// * Cards swipe sideways in pin order. The card on screen highlights its pin; tapping a pin
-///   brings up its card. Confirm or Remove marks the pin done and moves to the next unchecked card.
+/// "Find things in this photo": what on-device detection found, as numbered pins on the photo and
+/// one list under it. Nothing is ticked to start with: the person ticks what's right (or "Select
+/// all"), and only ticked things are added. The chevron renames a thing.
 struct DetectionReviewSheet: View {
     let image: UIImage
     /// What's already listed, so things already pinned aren't suggested and scanned things are linked.
     let existing: [ExistingThing]
-    /// "Whose are these?" for the things added (empty when there's no second person). The first is
-    /// chosen unless `owner` says otherwise.
+    /// "Whose are these?" for the things added. Asked only when there is more than one choice.
     var ownerChoices: [(owner: Owner, title: String)] = []
     var defaultOwner: Owner = .host
-    /// The confirmed suggestions (renamed as the person left them), and whose they are.
+    /// The sheet's title ("Photo 1 of 2" when several photos are gone through in turn).
+    var title = "Find objects"
+    /// The ticked suggestions (renamed as the person left them), and whose they are.
     var onConfirm: ([DetectionSuggestion], Owner) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var phase: Phase = .detecting
     @State private var owner: Owner?
     @State private var suggestions: [DetectionSuggestion] = []
     @State private var skipped = 0
     @State private var merged = 0
-    /// The card on screen. Its pin is highlighted on the photo.
+    /// The row last touched. Its pin is the large orange one on the photo.
     @State private var current: UUID?
-    @FocusState private var editing: UUID?
-    /// Moves VoiceOver to a card's heading when Previous, Next or a pin brings it up.
-    @AccessibilityFocusState private var spoken: UUID?
+    @State private var renaming: Renaming?
+    /// A pin being added by hand: where it is on the photo while it's dragged into place.
+    @State private var placing: CGPoint?
+    @State private var placingId = UUID()
+    /// Owners changed for single objects, where they differ from the answer for the whole photo.
+    @State private var itemOwners: [UUID: Owner] = [:]
+
+    /// Asked only when there's more than one possible owner. The pill that's on is who the next
+    /// ticks belong to: tick yours with "Mine" on, switch, tick theirs. Each object keeps the
+    /// owner it was ticked under.
+    private var asksOwner: Bool { ownerChoices.count > 1 }
+    private var ownerChosen: Bool { !asksOwner || owner != nil }
+    private func owner(of s: DetectionSuggestion) -> Owner { itemOwners[s.id] ?? owner ?? defaultOwner }
+    private func title(_ owner: Owner) -> String { ownerChoices.first { $0.owner == owner }?.title ?? "" }
 
     private enum Phase { case detecting, done, failed(PhotoDetectionError) }
 
-    static let privacyNote = "Detection runs on your iPhone. Your photo isn’t uploaded for this."
-    /// How far the neighbouring cards peek in at each edge (beyond the gap between cards).
-    private static let peek: CGFloat = Space.page + Space.l
-    /// Pause after Confirm or Remove before moving on, so the check on the pin is seen first.
-    private static let advanceDelay: Duration = .milliseconds(350)
+    private struct Renaming: Identifiable {
+        let id: UUID
+        /// Opened by ticking something with no name yet: tick it once it has one.
+        var thenTick = false
+        /// A pin being added by hand, at this spot on the photo. It exists once it has a name.
+        var newPin: CGPoint?
+    }
+
+    /// The part of the photo around a pin added by hand.
+    private func box(around p: CGPoint) -> CGRect {
+        CGRect(x: p.x - 0.1, y: p.y - 0.1, width: 0.2, height: 0.2).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
+    static let privacyNote = "Objects are found on your iPhone. Your photo isn’t sent anywhere to do this."
 
     private var confirmed: [DetectionSuggestion] { suggestions.filter { $0.decision == .confirmed } }
-    private var pending: Int { suggestions.filter { $0.decision == .pending }.count }
-    private var currentIndex: Int? { suggestions.firstIndex { $0.id == current } }
+    private var allTicked: Bool {
+        !confirmed.isEmpty && suggestions.allSatisfy { $0.decision == .confirmed || !hasName($0) }
+    }
 
     var body: some View {
         NavigationStack {
-            Group {
-                if typeSize.isAccessibilitySize {
-                    ScrollView { content(photoHeight: Size.cardImageMax) }
-                } else {
-                    content(photoHeight: nil)
+            ScrollView { content }
+                .safeAreaInset(edge: .bottom) { if case .done = phase { footer.hidesWithKeyboard() } }
+                .appSheet()
+                .appNavigation(title)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        if case .done = phase, !suggestions.isEmpty {
+                            Button(allTicked ? "Clear" : "Select all") { setAll(!allTicked) }
+                                .disabled(!ownerChosen)
+                        }
+                    }
                 }
-            }
-            .safeAreaInset(edge: .bottom) { if case .done = phase, !suggestions.isEmpty { footer } }
-            .appSheet()
-            .appNavigation("Things in this photo")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-            .task { await detect() }
+                .task { await detect() }
+                .sheet(item: $renaming) { target in
+                    if let point = target.newPin {
+                        // A pin added by hand: name it, and it joins the list already ticked.
+                        ObjectSheet(picture: NewRoomFlow.crop(image, to: box(around: point)), name: "",
+                                    owner: asksOwner ? (owner ?? defaultOwner) : nil, choices: ownerChoices) { name, newOwner in
+                            var added = DetectionSuggestion(name: name, category: ItemCategory.guess(from: name), pin: point,
+                                                            box: box(around: point), confidence: 1, source: .unnamed)
+                            added.decision = .confirmed
+                            suggestions.append(added)
+                            if asksOwner { itemOwners[added.id] = newOwner ?? owner ?? defaultOwner }
+                            current = added.id
+                            placing = nil
+                        }
+                    } else if let found = suggestions.first(where: { $0.id == target.id }) {
+                        ObjectSheet(picture: NewRoomFlow.crop(image, to: found.box), name: found.name,
+                                    owner: asksOwner ? owner(of: found) : nil, choices: ownerChoices) { name, newOwner in
+                            guard let i = suggestions.firstIndex(where: { $0.id == target.id }) else { return }
+                            suggestions[i].name = name
+                            if let newOwner { itemOwners[target.id] = newOwner }
+                            if target.thenTick { suggestions[i].decision = .confirmed }
+                        }
+                    }
+                }
         }
         .presentationDetents([.large])
         .interactiveDismissDisabled(!confirmed.isEmpty)
     }
 
-    /// `photoHeight` nil: the photo takes whatever height the card leaves.
-    private func content(photoHeight: CGFloat?) -> some View {
-        VStack(alignment: .leading, spacing: Space.m) {
-            Text("\(Image(systemName: "lock.iphone")) \(Self.privacyNote)")
-                .textRole(.hint)
-                .fixedSize(horizontal: false, vertical: true)
-
+    private var content: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
             switch phase {
             case .detecting:
                 VStack(spacing: Space.m) {
                     ProgressView()
-                    Text("Looking for things in your photo…").textRole(.secondary)
+                    Text("Looking for objects in your photo…").textRole(.secondary)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, minHeight: Size.cardImageMax)
                 .accessibilityElement(children: .combine)
 
             case .failed(let error):
                 NoteBar(text: "\(error.errorDescription ?? ""). \(error.recoverySuggestion ?? "")",
                         symbol: "exclamationmark.triangle", tone: .warning)
-                Spacer(minLength: 0)
 
             case .done:
                 photo
-                    .frame(maxWidth: .infinity, maxHeight: photoHeight ?? .infinity)
-                    .layoutPriority(-1)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Size.cardImageMax + Size.row)
                 if suggestions.isEmpty {
-                    Text("Nothing to suggest in this photo. You can still tap the photo to add things by hand.")
-                        .textRole(.secondary)
-                    Spacer(minLength: 0)
-                } else {
-                    carousel
-                    pager
+                    Text("Nothing to suggest in this photo.").textRole(.secondary)
                 }
-                if let note = leftOutNote {
-                    Text(note).textRole(.hint).fixedSize(horizontal: false, vertical: true)
-                }
+                if asksOwner { ownerPicker }
+                list
+                    .disabled(!ownerChosen)
+                    .opacity(ownerChosen ? 1 : Opacity.disabled)
             }
         }
         .padding(.horizontal, Space.page)
         .padding(.top, Space.s)
-        .padding(.bottom, Space.m)
+        .padding(.bottom, Space.l)
     }
 
     // MARK: Photo
 
     private var photo: some View {
-        PhotoWithPins(
+        var pins = suggestions.enumerated().map { i, s in
+            PhotoPin(id: s.id, number: i + 1, label: displayName(s), point: s.pin,
+                     isSelected: s.id == current && placing == nil, mark: s.decision == .confirmed ? .confirmed : nil,
+                     spokenLabel: spokenLabel(s, i), highlight: .attention)
+        }
+        if let placing {
+            // The new pin, in orange, to drag onto the object before naming it.
+            pins.append(PhotoPin(id: placingId, number: suggestions.count + 1, label: "Drag onto the object", point: placing,
+                                 isSelected: true, spokenLabel: "New pin. Drag it onto the object.", highlight: .attention))
+        }
+        return PhotoWithPins(
             image: image,
-            pins: suggestions.enumerated().map { i, s in
-                PhotoPin(id: s.id, number: i + 1, label: displayName(s), point: s.pin,
-                         isSelected: s.id == current, mark: mark(s), spokenLabel: spokenLabel(s, i),
-                         growsWhenSelected: true)
-            },
-            onTapPin: { id in show(id) },
+            pins: pins,
+            onTapPin: { id in if id != placingId { current = id } },
+            // Tapping the photo starts a pin at that spot (or moves the one being placed there).
+            onTapPhoto: { point in if ownerChosen { placing = point } },
             onMovePin: { id, point in
-                if let i = suggestions.firstIndex(where: { $0.id == id }) { suggestions[i].pin = point }
+                if id == placingId {
+                    placing = point
+                } else if let i = suggestions.firstIndex(where: { $0.id == id }) {
+                    suggestions[i].pin = point
+                }
             })
             .clipShape(RoundedRectangle(cornerRadius: Radius.cardLarge, style: .continuous))
-    }
-
-    private func mark(_ s: DetectionSuggestion) -> PhotoPin.Mark? {
-        switch s.decision {
-        case .pending: nil
-        case .confirmed: .confirmed
-        case .removed: .removed
-        }
-    }
-
-    // MARK: Cards
-
-    private var carousel: some View {
-        ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: Space.m) {
-                ForEach(Array(suggestions.enumerated()), id: \.element.id) { i, _ in
-                    card(i).containerRelativeFrame(.horizontal)
+            .overlay(alignment: .bottomTrailing) {
+                // On the photo, so it's in view however long the list gets.
+                if placing == nil {
+                    Button { placing = CGPoint(x: 0.5, y: 0.5) } label: {
+                        Label("Add a pin", systemImage: "plus")
+                            .font(.buttonCompact)
+                            .foregroundStyle(Color.onPhotoText)
+                            .padding(.horizontal, Space.l)
+                            .frame(minHeight: Size.tapTarget)
+                            .background(Color.photoBadge, in: Capsule())
+                            .elevation(.card)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .padding(Space.m)
+                    .disabled(!ownerChosen)
+                    .opacity(ownerChosen ? 1 : Opacity.disabled)
+                    .accessibilityHint("For something the app missed")
                 }
             }
-            .scrollTargetLayout()
-        }
-        .scrollIndicators(.hidden)
-        .scrollTargetBehavior(.viewAligned)
-        .scrollPosition(id: $current)
-        // Run to the screen edges so the neighbouring cards peek in from them.
-        .safeAreaPadding(.horizontal, Self.peek)
-        .padding(.horizontal, -Space.page)
-        .onChange(of: current) { _, _ in editing = nil }
     }
 
-    private func card(_ i: Int) -> some View {
-        let item = suggestions[i]
-        return VStack(alignment: .leading, spacing: Space.m) {
-            HStack(spacing: Space.m) {
-                NumberBadge(number: i + 1, isSelected: item.decision == .pending, size: Size.pin)
-                    .overlay(alignment: .bottomTrailing) { decisionMark(item) }
-                    .frame(minWidth: Size.tapTarget, minHeight: Size.tapTarget)
-                    // The card's heading for VoiceOver: "Item 2 of 5, Bottle, suggested".
-                    .accessibilityElement()
-                    .accessibilityLabel(spokenLabel(item, i))
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityFocused($spoken, equals: item.id)
-                if typeSize.isAccessibilitySize {
-                    // Large text: the arrows go under the name.
-                    VStack(alignment: .trailing, spacing: Space.s) { nameField(i); stepButtons(i) }
-                } else {
-                    HStack(spacing: 0) { nameField(i); stepButtons(i).fixedSize() }
+    // MARK: Whose
+
+    /// One answer for everything in this photo, before anything is ticked. A single object that
+    /// belongs to someone else is changed from its own sheet (the chevron).
+    private var ownerPicker: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            Text("Tick the ones that are").textRole(.label)
+            FlowLayout(spacing: Space.s) {
+                ForEach(ownerChoices, id: \.owner) { choice in
+                    let count = confirmed.filter { owner(of: $0) == choice.owner }.count
+                    AppChip(title: count > 0 ? "\(choice.title) · \(count)" : choice.title, isSelected: owner == choice.owner) {
+                        owner = choice.owner
+                    }
+                    .accessibilityLabel(count > 0 ? "\(choice.title), \(count) ticked" : choice.title)
                 }
             }
-            tag(item)
-            Text(note(item))
-                .textRole(.hint)
-                .lineLimit(2, reservesSpace: true)
-            HStack(spacing: Space.s) {
-                switch item.decision {
-                case .pending:
-                    Button { decide(i, .confirmed) } label: { Label("Confirm", systemImage: "checkmark") }
-                        .buttonStyle(.app(.primary, size: .compact))
-                        .disabled(!hasName(item))
-                        .accessibilityLabel("Confirm \(displayName(item))")
-                        .accessibilityHint(hasName(item) ? "" : "Type a name first")
-                    Button { decide(i, .removed) } label: { Label("Remove", systemImage: "xmark") }
-                        .buttonStyle(.app(.neutral, size: .compact))
-                        .accessibilityLabel("Remove \(displayName(item))")
-                case .confirmed, .removed:
-                    Button { decide(i, .pending) } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
-                        .buttonStyle(.app(.neutral, size: .compact))
-                        .accessibilityLabel("Undo \(item.decision == .confirmed ? "confirm" : "remove") for \(displayName(item))")
-                }
-                Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: List
+
+    private var list: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(suggestions.enumerated()), id: \.element.id) { i, item in
+                if i > 0 { Hairline(inset: Space.l) }
+                row(i, item)
             }
         }
-        .card(padding: Space.l, radius: Radius.tile)
-        .overlay {
-            if item.id == current {
-                RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).strokeBorder(Color.accent, lineWidth: Stroke.bold)
-            }
-        }
-        .accessibilityElement(children: .contain)
+        .card(padding: 0)
+        .opacity(suggestions.isEmpty ? 0 : 1)
+        .frame(height: suggestions.isEmpty ? 0 : nil)
     }
 
-    private func nameField(_ i: Int) -> some View {
-        let item = suggestions[i]
-        return TextField(item.source == .unnamed ? "Type a name" : "Name", text: $suggestions[i].name)
-            .font(.bodyStrong)
-            .foregroundStyle(Color.textPrimary)
-            .textInputAutocapitalization(.sentences)
-            .submitLabel(.done)
-            .focused($editing, equals: item.id)
-            .disabled(item.decision == .removed)
-            .frame(minHeight: Size.tapTarget)
-            .padding(.horizontal, Space.m)
-            .background(Color.surface, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
-                .strokeBorder(Color.outlineStrong, lineWidth: Stroke.regular))
-            .accessibilityLabel("Name of item \(i + 1)")
-    }
-
-    @ViewBuilder private func tag(_ item: DetectionSuggestion) -> some View {
-        switch item.decision {
-        case .pending: AppTag(kind: .suggestion, text: DetectionCopy.suggestedTag, symbol: "questionmark.circle")
-        case .confirmed: AppTag(kind: .tone(.sage), text: "Confirmed", symbol: "checkmark")
-        case .removed: AppTag(kind: .neutral, text: "Removed", symbol: "xmark")
-        }
-    }
-
-    /// Previous and Next, for people who can't swipe. 44 × 44 each.
-    private func stepButtons(_ i: Int) -> some View {
-        HStack(spacing: 0) {
-            IconButton(symbol: "chevron.left", label: "Previous item") { step(from: i, by: -1) }
-                .disabled(i == 0)
-                .opacity(i == 0 ? Opacity.disabled : 1)
-            IconButton(symbol: "chevron.right", label: "Next item") { step(from: i, by: 1) }
-                .disabled(i == suggestions.count - 1)
-                .opacity(i == suggestions.count - 1 ? Opacity.disabled : 1)
-        }
-    }
-
-    @ViewBuilder private func decisionMark(_ item: DetectionSuggestion) -> some View {
-        if item.decision != .pending {
-            Image(systemName: item.decision == .confirmed ? "checkmark" : "xmark")
-                .font(.caption2.weight(.bold))
-                .dynamicTypeSize(...DynamicTypeSize.large)
-                .foregroundStyle(Color.photoBadge)
-                .frame(width: Size.badgeSmall - 2, height: Size.badgeSmall - 2)
-                .background(item.decision == .confirmed ? Color.keep : Color.iconNeutral, in: Circle())
-                .offset(x: Space.xs, y: Space.xs)
-                .accessibilityHidden(true)
-        }
-    }
-
-    /// One line under the tag, the same height on every card so they line up.
-    private func note(_ item: DetectionSuggestion) -> String {
-        switch item.decision {
-        case .confirmed: return item.match == nil ? "Will be added when you tap Add." : "Will get its number here instead of being added twice."
-        case .removed: return "Won’t be added."
-        case .pending:
-            if let match = item.match { return "Looks like “\(match.name)” from your scan. Confirming puts its number here." }
-            if !hasName(item) { return "\(DetectionCopy.unnamedPrompt) Type a name, then confirm." }
-            return "Check the name, then confirm or remove it."
-        }
-    }
-
-    // MARK: "2 of 5" and dots
-
-    private var pager: some View {
-        let position = (currentIndex ?? 0) + 1
-        return HStack(spacing: Space.m) {
-            Text("\(position) of \(suggestions.count)").font(.detailStrong).foregroundStyle(Color.textPrimary)
-            if suggestions.count <= 12 {
-                HStack(spacing: Space.xs) {
-                    ForEach(Array(suggestions.enumerated()), id: \.element.id) { i, s in
-                        Circle()
-                            .fill(i + 1 == position ? Color.accent : (s.decision == .pending ? Color.outlineStrong : Color.keep.opacity(0.5)))
-                            .frame(width: 7, height: 7)
+    /// Tick · name, then a chevron that opens the object. With owner pills, the pill that's on
+    /// works like a tab: its objects are ticked at full strength, another person's are greyed
+    /// with a tag saying whose, and tapping a greyed one moves it to this tab.
+    private func row(_ i: Int, _ item: DetectionSuggestion) -> some View {
+        let on = item.decision == .confirmed
+        let elsewhere = asksOwner && on && owner(of: item) != (owner ?? defaultOwner)
+        return HStack(spacing: 0) {
+            Button { toggle(i) } label: {
+                HStack(spacing: Space.m) {
+                    // One circle: its number, which becomes a tick once it's chosen.
+                    if on {
+                        TickBadge(isOn: true).opacity(elsewhere ? Opacity.disabled : 1)
+                    } else {
+                        NumberBadge(number: i + 1, size: Size.tick)
+                    }
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text(displayName(item))
+                            .font(.bodyStrong)
+                            .foregroundStyle(hasName(item) && !elsewhere ? Color.textPrimary : Color.textSecondary)
+                        if let match = item.match {
+                            Text("Same as “\(match.name)” from your scan").textRole(.secondary)
+                        }
+                    }
+                    Spacer(minLength: Space.s)
+                    if elsewhere {
+                        Text(title(owner(of: item)))
+                            .font(.badge)
+                            .foregroundStyle(Color.textSecondary)
+                            .padding(.horizontal, Space.s)
+                            .padding(.vertical, Space.xs)
+                            .background(Color.surface, in: Capsule())
                     }
                 }
+                .padding(.leading, Space.l)
+                .padding(.vertical, Space.s)
+                .frame(minHeight: Size.row)
+                .contentShape(Rectangle())
             }
-            Text(pending == 0 ? "All checked" : "\(pending) to check").textRole(.hint)
+            .buttonStyle(.plain)
+            .accessibilityLabel(spokenLabel(item, i) + (asksOwner && on ? ", \(title(owner(of: item)))" : ""))
+            .accessibilityHint(elsewhere ? "Moves it to \(title(owner ?? defaultOwner))" : "")
+            .accessibilityAddTraits(on && !elsewhere ? [.isSelected] : [])
+            Button {
+                current = item.id
+                renaming = Renaming(id: item.id)
+            } label: {
+                RowChevron()
+                    .frame(width: Size.tapTarget + Space.l, height: Size.row)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Rename \(displayName(item))")
         }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Item \(position) of \(suggestions.count). \(pending == 0 ? "All checked" : "\(pending) left to check").")
     }
 
-    private var leftOutNote: String? {
-        var parts: [String] = []
-        if skipped > 0 { parts.append("\(skipped) already in your list") }
-        if merged > 0 { parts.append("\(merged) duplicate \(merged == 1 ? "pin" : "pins") merged") }
-        return parts.isEmpty ? nil : "Not shown: " + parts.joined(separator: ", ") + "."
+    private func toggle(_ i: Int) {
+        current = suggestions[i].id
+        guard hasName(suggestions[i]) else {
+            renaming = Renaming(id: suggestions[i].id, thenTick: true)
+            return
+        }
+        let id = suggestions[i].id
+        let tab = owner ?? defaultOwner
+        if suggestions[i].decision == .confirmed {
+            if asksOwner, owner(of: suggestions[i]) != tab {
+                // Someone else's: it moves to the tab that's on.
+                itemOwners[id] = tab
+            } else {
+                suggestions[i].decision = .pending
+                itemOwners[id] = nil
+            }
+        } else {
+            suggestions[i].decision = .confirmed
+            if asksOwner { itemOwners[id] = tab }
+        }
+    }
+
+    /// "Select all" ticks what's left, as the owner whose pill is on. "Clear" unticks everything.
+    private func setAll(_ on: Bool) {
+        for i in suggestions.indices where hasName(suggestions[i]) {
+            let id = suggestions[i].id
+            if on {
+                guard suggestions[i].decision != .confirmed else { continue }
+                suggestions[i].decision = .confirmed
+                if asksOwner, itemOwners[id] == nil { itemOwners[id] = owner ?? defaultOwner }
+            } else {
+                suggestions[i].decision = .pending
+                itemOwners[id] = nil
+            }
+        }
     }
 
     // MARK: Words
@@ -307,79 +322,49 @@ struct DetectionReviewSheet: View {
         !s.name.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    /// "Item 2 of 5, Bottle, suggested": the card's heading and its pin, for VoiceOver.
+    /// "Item 2 of 5, Bottle, ticked": the row and its pin, for VoiceOver.
     private func spokenLabel(_ s: DetectionSuggestion, _ i: Int) -> String {
-        let state = switch s.decision {
-        case .pending: hasName(s) ? "suggested" : "not named yet"
-        case .confirmed: "confirmed"
-        case .removed: "removed"
-        }
+        let state = s.decision == .confirmed ? "ticked" : (hasName(s) ? "not ticked" : "not named yet")
         return "Item \(i + 1) of \(suggestions.count), \(displayName(s)), \(state)"
-    }
-
-    // MARK: Moving between cards
-
-    /// Brings up a card (and highlights its pin). Slides, or switches at once with Reduce Motion.
-    private func show(_ id: UUID) {
-        editing = nil
-        withMotion(Motion.standard, reduceMotion: reduceMotion) { current = id }
-        if voiceOver { spoken = id }
-    }
-
-    private func step(from i: Int, by delta: Int) {
-        let j = i + delta
-        guard suggestions.indices.contains(j) else { return }
-        show(suggestions[j].id)
-    }
-
-    private func decide(_ i: Int, _ decision: DetectionSuggestion.Decision) {
-        editing = nil
-        withMotion(Motion.standard, reduceMotion: reduceMotion, fade: true) { suggestions[i].decision = decision }
-        guard decision != .pending else { return }
-        guard let next = nextUnchecked(after: i) else {
-            UIAccessibility.post(notification: .announcement,
-                                 argument: confirmed.isEmpty ? "All checked." : "All checked. Add \(confirmed.count) \(confirmed.count == 1 ? "thing" : "things") is ready.")
-            return
-        }
-        let from = suggestions[i].id
-        Task {
-            try? await Task.sleep(for: Self.advanceDelay)
-            // Only if the person hasn't moved on themselves meanwhile.
-            if current == from { show(next) }
-        }
-    }
-
-    /// The next suggestion still to check after `i`, wrapping round to the start.
-    private func nextUnchecked(after i: Int) -> UUID? {
-        let order = Array(suggestions.indices.dropFirst(i + 1)) + Array(suggestions.indices.prefix(i))
-        return order.first { suggestions[$0].decision == .pending }.map { suggestions[$0].id }
     }
 
     // MARK: Footer
 
-    private var footer: some View {
-        VStack(spacing: Space.s) {
-            if ownerChoices.count > 1 {
-                // Whose the new things are, so they don't have to be reassigned one by one afterwards.
-                AdaptiveStack {
-                    Text("Whose are these?").textRole(.label)
-                    ChipPicker(options: ownerChoices.map { .init(value: $0.owner, title: $0.title) },
-                               selection: Binding(get: { owner ?? defaultOwner }, set: { owner = $0 }),
-                               accessibilityLabel: "Whose are these?")
-                }
+    @ViewBuilder private var footer: some View {
+        if let placing {
+            VStack(spacing: Space.m) {
+                Button("Cancel pin") { self.placing = nil }
+                    .buttonStyle(.app(.neutral))
+                Button("Name this object") { renaming = Renaming(id: UUID(), newPin: placing) }
+                    .buttonStyle(.app(.primary))
             }
-            Button(confirmed.isEmpty ? "Confirm things to add them" : "Add \(confirmed.count) \(confirmed.count == 1 ? "thing" : "things")") {
-                var chosen = confirmed
-                for i in chosen.indices { chosen[i].name = chosen[i].name.trimmingCharacters(in: .whitespaces) }
-                onConfirm(chosen.filter { !$0.name.isEmpty }, owner ?? defaultOwner)
-                dismiss()
-            }
-            .buttonStyle(.app(.primary))
-            .disabled(confirmed.isEmpty)
-            if pending > 0 && !confirmed.isEmpty {
-                Text("\(pending) not checked yet won’t be added.").textRole(.hint)
-            }
+            .padding(.horizontal, Space.page).padding(.vertical, Space.m)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+        } else {
+            addButton
         }
+    }
+
+    private var addButton: some View {
+        Button(!ownerChosen ? "Choose whose these are"
+               : (confirmed.isEmpty ? "Tick objects to add them" : "Add \(confirmed.count) \(confirmed.count == 1 ? "object" : "objects")")) {
+            var chosen = confirmed
+            for i in chosen.indices { chosen[i].name = chosen[i].name.trimmingCharacters(in: .whitespaces) }
+            chosen = chosen.filter { !$0.name.isEmpty }
+            if asksOwner {
+                // Handed over one owner at a time, so each object keeps the owner it was given.
+                for choice in ownerChoices {
+                    let theirs = chosen.filter { owner(of: $0) == choice.owner }
+                    if !theirs.isEmpty { onConfirm(theirs, choice.owner) }
+                }
+            } else {
+                onConfirm(chosen, owner ?? defaultOwner)
+            }
+            dismiss()
+        }
+        .buttonStyle(.app(.primary))
+        .disabled(confirmed.isEmpty || !ownerChosen)
         .padding(.horizontal, Space.page).padding(.vertical, Space.m)
         .background(.bar)
     }
@@ -407,12 +392,77 @@ struct DetectionReviewSheet: View {
             let count = suggestions.count
             UIAccessibility.post(notification: .announcement, argument: count == 0
                 ? "Nothing to suggest in this photo."
-                : "Found \(count) \(count == 1 ? "thing" : "things"). Showing item 1 of \(count).")
+                : "Found \(count) \(count == 1 ? "object" : "objects"). Tick the ones to add.")
         } catch let error as PhotoDetectionError {
             detectLog.error("[Detect] failed: \(error.recoverySuggestion ?? "", privacy: .public)")
             phase = .failed(error)
         } catch {
             phase = .failed(.failed(error))
         }
+    }
+}
+
+/// One suggested object: the part of the photo it's in, its name, and (in a room with both
+/// people's things) whose it is. Return on the keyboard saves too.
+private struct ObjectSheet: View {
+    let picture: UIImage?
+    let name: String
+    /// nil when ownership isn't asked.
+    let owner: Owner?
+    var choices: [(owner: Owner, title: String)] = []
+    var onSave: (String, Owner?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var picked: Owner?
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespaces) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.xl) {
+                HStack(alignment: .bottom, spacing: Space.l) {
+                    if let picture {
+                        Image(uiImage: picture).resizable().scaledToFill()
+                            .frame(width: Size.thumbnailLarge + Space.m, height: Size.thumbnailLarge + Space.m)
+                            .clipShape(RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous))
+                            .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        SectionLabel("Object name")
+                        TextField("", text: $text)
+                            .textFieldStyle(.app)
+                            .textInputAutocapitalization(.sentences)
+                            .submitLabel(.done)
+                            .onSubmit(save)
+                            .accessibilityLabel("Object name")
+                    }
+                }
+                if owner != nil, choices.count > 1 {
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        SectionLabel("Whose is it?")
+                        FlowLayout(spacing: Space.s) {
+                            ForEach(choices, id: \.owner) { choice in
+                                AppChip(title: choice.title, isSelected: picked == choice.owner) { picked = choice.owner }
+                            }
+                        }
+                    }
+                }
+                Button("Save", action: save)
+                    .buttonStyle(.app(.primary))
+                    .disabled(trimmed.isEmpty)
+            }
+            .padding(Space.page)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .appSheet()
+        // Tall enough that the keyboard doesn't cover Save.
+        .presentationDetents([.fraction(0.75)])
+        .onAppear { text = name; picked = owner }
+    }
+
+    private func save() {
+        guard !trimmed.isEmpty else { return }
+        onSave(trimmed, picked)
+        dismiss()
     }
 }

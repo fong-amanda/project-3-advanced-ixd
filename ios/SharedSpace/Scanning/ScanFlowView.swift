@@ -6,14 +6,14 @@ import SwiftUI
 /// furniture; it doesn't see small things or know what anything is worth.
 enum ScanCopy {
     /// Shown before a scan starts (on the "Scan with LiDAR" tiles) and while scanning.
-    static let before = "We’ll detect large furniture like beds, desks and shelves. Small things, and things we don’t recognize, won’t appear. You can add them by hand."
+    static let before = "We’ll detect large furniture like beds, desks and shelves. Small objects, and objects we don’t recognize, won’t appear. You can add them by hand."
 
     /// Shown above the list of what the scan found.
     static func found(_ count: Int) -> String {
         switch count {
         case 0: "We didn’t find any furniture. Add what’s in the room by hand."
-        case 1: "We found 1 thing. Tap it to see its photo, rename it or remove it."
-        default: "We found \(count) things. The numbers on the plan match the list. Tap one to see its photo, rename it or remove it."
+        case 1: "We found 1 object. Tap it to see its photo, rename it or remove it."
+        default: "We found \(count) objects. The numbers on the plan match the list. Tap one to see its photo, rename it or remove it."
         }
     }
 }
@@ -25,6 +25,8 @@ struct ScanFlowView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var phase: Phase = .scanning
     @State private var stopRequest = 0
+    /// The (i) on the scanning card: what gets detected and what doesn't.
+    @State private var showInfo = false
 
     private enum Phase {
         case scanning, processing
@@ -68,10 +70,25 @@ struct ScanFlowView: View {
                     if case .processing = phase {
                         ProgressView("Putting the room together…").tint(.accent).foregroundStyle(Color.textPrimary)
                     } else {
-                        Text("Walk slowly around the room and point at every wall, door and window.")
-                            .textRole(.body).multilineTextAlignment(.center)
-                        Text(ScanCopy.before)
-                            .textRole(.secondary).multilineTextAlignment(.center)
+                        HStack(alignment: .top, spacing: Space.xs) {
+                            Text("Walk slowly and point at every wall, door and window.")
+                                .textRole(.body)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button { showInfo.toggle() } label: {
+                                Image(systemName: showInfo ? "info.circle.fill" : "info.circle")
+                                    .font(.button)
+                                    .foregroundStyle(Color.accent)
+                                    .frame(width: Size.tapTarget, height: Size.tapTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("What the scan finds")
+                        }
+                        if showInfo {
+                            Text(ScanCopy.before)
+                                .textRole(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         Button("Done scanning") { phase = .processing; stopRequest += 1 }
                             .buttonStyle(.app(.primary))
                     }
@@ -168,7 +185,7 @@ private struct ScanReview: View {
             switch target {
             case .found(let id):
                 if let i = result.objects.firstIndex(where: { $0.id == id }) {
-                    ScanThingSheet(title: "Thing \(i + 1)", name: result.objects[i].name, category: result.objects[i].category,
+                    ScanThingSheet(title: "Object \(i + 1)", name: result.objects[i].name, category: result.objects[i].category,
                                    photo: result.objects[i].photo, plan: AnyView(ScanPlanDrawing(result: result, highlighted: id))) { edit in
                         if let edit {
                             result.objects[i].name = edit.name
@@ -223,7 +240,7 @@ private struct ScanReview: View {
             }
             Button { editing = .new } label: { Label("Add something we missed", systemImage: "plus") }
                 .buttonStyle(.app(.primary, size: .compact))
-            Text("Small things the scan can’t see, like boxes or a guitar, can also be added later from a photo.")
+            Text("Small objects the scan can’t see, like boxes or a guitar, can also be added later from a photo.")
                 .textRole(.hint)
         }
     }
@@ -386,7 +403,7 @@ private struct ScanPlanDrawing: View {
         }
         .aspectRatio(max(b.maxX, 1) / max(b.maxZ, 1), contentMode: .fit)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Scanned floor plan with \(result.objects.count) things: "
+        .accessibilityLabel("Scanned floor plan with \(result.objects.count) objects: "
                             + result.objects.enumerated().map { "\($0.offset + 1), \($0.element.name)" }.joined(separator: "; "))
     }
 }
@@ -411,7 +428,7 @@ private struct ScanThingSheet: View {
                         Image(uiImage: photo).resizable().scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: 280)
                             .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-                            .accessibilityLabel("Photo of this thing from the scan")
+                            .accessibilityLabel("Photo of this object from the scan")
                     } else if !isNew && plan != nil {
                         Text("The camera didn’t get a clear look at this one. Use the plan below to find it.")
                             .textRole(.secondary)

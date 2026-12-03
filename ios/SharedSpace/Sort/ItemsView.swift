@@ -17,6 +17,7 @@ struct ItemsView: View {
     @State private var view: Bucket = .needs
     @State private var filter = ItemFilter()
     @State private var showFilter = false
+    @State private var showAddItems = false
     @State private var showInvite = false
     @State private var stage: Stage = .photo
     @State private var photoIndex = 0
@@ -202,7 +203,7 @@ struct ItemsView: View {
                 if !relevant.isEmpty && openCount == 0 && !selecting {
                     Section {
                         VStack(spacing: Space.s) {
-                            Text("Everything’s decided. Things you’re keeping stay in the room; the rest are taken out of it.")
+                            Text("Everything’s decided. Objects you’re keeping stay in the room; the rest are taken out of it.")
                                 .textRole(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Button { router.roomTab = room.planEnabled ? .plan : .room } label: {
@@ -294,7 +295,7 @@ struct ItemsView: View {
         VStack(alignment: .leading, spacing: Space.m) {
             if !photos.isEmpty { photoBar }
             AdaptiveStack {
-                Text(selecting ? "\(selectedIds.count) selected" : "\(items.count) thing\(items.count == 1 ? "" : "s")")
+                Text(selecting ? "\(selectedIds.count) selected" : "\(items.count) object\(items.count == 1 ? "" : "s")")
                     .textRole(.secondary)
                 Spacer()
                 if context.canEditRoom && room.hasGuest {
@@ -308,7 +309,7 @@ struct ItemsView: View {
             }
             stageView(numbers: numbers)
             if context.canEditRoom && stage == .photo && !photos.isEmpty && items.contains(where: \.hasPin) {
-                Text("If a number is on the wrong thing, drag it onto the right one.")
+                Text("If a number is on the wrong object, drag it onto the right one.")
                     .textRole(.hint)
             }
             if context.canEditRoom && stage == .photo && !photos.isEmpty { findThings }
@@ -380,7 +381,7 @@ struct ItemsView: View {
 
     private var emptyText: String {
         if session.hideDecidedItems && view != .decided && (arrangement?.bucket.values.contains(view) ?? false) {
-            return "Decided things are hidden"
+            return "Decided objects are hidden"
         }
         if filter.isActive { return "Nothing matches these filters" }
         switch view {
@@ -680,10 +681,10 @@ struct ItemsView: View {
                     findIn = PhotoToSearch(index: shown, image: image)
                 }
             } label: {
-                Label("Find things in this photo", systemImage: "sparkle.magnifyingglass")
+                Label("Find objects in this photo", systemImage: "sparkle.magnifyingglass")
             }
             .buttonStyle(.app(.neutral, size: .compact, width: .hug))
-            .accessibilityHint("Suggests things to add. You check each one first.")
+            .accessibilityHint("Suggests objects to add. You check each one first.")
             Text(DetectionReviewSheet.privacyNote).textRole(.hint)
         }
     }
@@ -696,7 +697,7 @@ struct ItemsView: View {
         selecting = false
         selectedIds = []
         let whose = owner == .shared ? "shared" : owner == Owner(me) ? "yours" : "\(room.name(of: me.other))’s"
-        sync.activity = ActivityEvent(text: "\(chosen.count) \(chosen.count == 1 ? "thing is" : "things are") now \(whose)", symbol: "person.2", status: nil)
+        sync.activity = ActivityEvent(text: "\(chosen.count) \(chosen.count == 1 ? "object is" : "objects are") now \(whose)", symbol: "person.2", status: nil)
     }
 
     /// "Whose are these?" when things are added in bulk. Only once there's a second person.
@@ -730,7 +731,7 @@ struct ItemsView: View {
             }
         }
         photoIndex = photo
-        let parts = [added > 0 ? "Added \(added) \(added == 1 ? "thing" : "things")" : nil,
+        let parts = [added > 0 ? "Added \(added) \(added == 1 ? "object" : "objects")" : nil,
                      linked > 0 ? "numbered \(linked) from your scan" : nil].compactMap { $0 }
         let text = parts.joined(separator: ", ")
         sync.activity = ActivityEvent(text: text.prefix(1).uppercased() + text.dropFirst(), symbol: "checkmark", status: nil)
@@ -783,7 +784,7 @@ struct ItemsView: View {
                             session.addItem = AddItemRequest(pin: point, photo: shownPhoto)
                         } else {
                             // Only the host adds things; say so rather than doing nothing.
-                            sync.activity = ActivityEvent(text: "Only \(room.name(of: .host)) can add things to this room",
+                            sync.activity = ActivityEvent(text: "Only \(room.name(of: .host)) can add objects to this room",
                                                           symbol: "info.circle", status: nil)
                         }
                     },
@@ -804,7 +805,7 @@ struct ItemsView: View {
     @ViewBuilder private var noPhoto: some View {
         VStack(spacing: Space.m) {
             Image(systemName: "photo").font(.glyph(.large)).foregroundStyle(Color.textSecondary).accessibilityHidden(true)
-            Text(context.canEditRoom ? "Add a photo of the room to number the things in it." : "No photo yet")
+            Text(context.canEditRoom ? "Add a photo of the room to number the objects in it." : "No photo yet")
                 .textRole(.secondary).multilineTextAlignment(.center)
             if context.canEditRoom {
                 AddPhotoMenu(title: "Add a photo") { image in
@@ -817,29 +818,42 @@ struct ItemsView: View {
         .frame(maxWidth: .infinity, minHeight: Size.previewImageMax)
     }
 
+    /// Nothing added yet: one way in. The sheet offers a photo (camera or library), a scan where
+    /// the phone can, or adding by hand. Guests just see that nothing is here.
     private var emptyState: some View {
         ScrollView {
             VStack(spacing: Space.xl) {
-                NoItemsYetView(context: context,
-                               message: "Take a photo of the room and tap each thing in it, or add things by hand. Then decide what stays, what goes back to its owner, and what you donate or throw out.") {
-                    session.addItem = AddItemRequest()
-                }
-                if context.canEditRoom && DeviceCapabilities.canScanRooms {
-                    Button { consent { session.showScan = true } } label: {
-                        ChoiceTile(title: "Scan with LiDAR",
-                                   detail: "Measures the walls, doors and windows. \(ScanCopy.before)",
-                                   symbol: "viewfinder")
-                    }
-                    .buttonStyle(.plain)
-                }
                 if context.canEditRoom {
-                    PhotoSourceButtons { image in
-                        if let jpeg = image.jpegForUpload() { sync.savePhoto(jpeg, index: 0, of: room) }
+                    Button { showAddItems = true } label: {
+                        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                        VStack(spacing: Space.s) {
+                            Image(systemName: "plus").font(.screenTitle)
+                            Text("Add items").font(.bodyStrong)
+                        }
+                        .foregroundStyle(Color.iconNeutral)
+                        .frame(maxWidth: .infinity, minHeight: Size.row * 4)
+                        .overlay(shape.strokeBorder(Color.outline, style: StrokeStyle(lineWidth: Stroke.regular, dash: Stroke.dashed)))
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(PressableStyle())
+                } else {
+                    NoItemsYetView(context: context, message: "") {}
                 }
             }
             .padding(Space.page)
         }
+        .addSheet("Add items", isPresented: $showAddItems, extras: addItemRows) { image in
+            if let jpeg = image.jpegForUpload() { sync.savePhoto(jpeg, index: 0, of: room) }
+        }
+    }
+
+    private var addItemRows: [AddSheetRow] {
+        var rows: [AddSheetRow] = []
+        if DeviceCapabilities.canScanRooms {
+            rows.append(AddSheetRow(title: "Scan the room", symbol: "viewfinder") { consent { session.showScan = true } })
+        }
+        rows.append(AddSheetRow(title: "Add by hand", symbol: "square.and.pencil") { session.addItem = AddItemRequest() })
+        return rows
     }
 }
 

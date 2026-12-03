@@ -42,7 +42,7 @@ struct PeopleView: View {
 
                 if room.hasGuest {
                     let theirs = items.filter { $0.owner == .guest }.count
-                    Text("\(theirs) of \(items.count) things are \(SortRules.possessive(guest))")
+                    Text("\(theirs) of \(items.count) objects are \(SortRules.possessive(guest))")
                         .textRole(.secondary)
                 }
 

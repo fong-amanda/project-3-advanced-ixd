@@ -23,8 +23,8 @@ let detectLog = Logger(subsystem: "com.amandafong.sharedspace", category: "Detec
 
 /// The words around detection, shared by the photo step, the review sheet and the design system page.
 enum DetectionCopy {
-    static let photoStepLead = "Add a photo and we’ll use AI on your iPhone to suggest the things in it. You’ll check each one before it’s added."
-    static let howTitle = "How we find things in your photo"
+    static let photoStepLead = "Add a photo and we’ll use AI on your iPhone to suggest the objects in it. You’ll check each one before it’s added."
+    static let howTitle = "How we find objects in your photo"
     // "for this": detection never sends the photo anywhere, but a saved room photo is shared with
     // the other person through Storage (SyncEngine.savePhoto), so a blanket claim wouldn't be true.
     static let howMessage = """
@@ -65,12 +65,12 @@ struct DetectedObject: Sendable {
 enum PhotoDetectionError: LocalizedError {
     case modelMissing, unreadableImage, failed(Error)
 
-    var errorDescription: String? { "Couldn’t look for things in this photo" }
+    var errorDescription: String? { "Couldn’t look for objects in this photo" }
     var recoverySuggestion: String? {
         switch self {
-        case .modelMissing: "The detection model is missing from this build. You can still tap the photo to add things by hand."
+        case .modelMissing: "The detection model is missing from this build. You can still tap the photo to add objects by hand."
         case .unreadableImage: "This photo couldn’t be read. Try adding it again."
-        case .failed(let error): "Something went wrong (\(error.localizedDescription)). You can still tap the photo to add things by hand."
+        case .failed(let error): "Something went wrong (\(error.localizedDescription)). You can still tap the photo to add objects by hand."
         }
     }
 }

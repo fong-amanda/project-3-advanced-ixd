@@ -112,7 +112,7 @@ struct RoomModelView: View {
             if let m = moving, let e = drawn.first(where: { $0.id == m.id }) {
                 movingBar(e)
             } else if !ghosts.isEmpty {
-                Label("See-through things are leaving the room", systemImage: "eye.slash")
+                Label("See-through objects are leaving the room", systemImage: "eye.slash")
                     .font(.detailStrong)
                     .foregroundStyle(Color.textPrimary)
                     .padding(.horizontal, Space.m).padding(.vertical, Space.s)

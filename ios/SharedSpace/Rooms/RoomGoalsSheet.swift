@@ -13,7 +13,7 @@ struct GoalPicker: View {
     }
 
     private func card(_ goal: RoomGoal, isOn: Binding<Bool>) -> some View {
-        PickRow(title: goal.title, subtitle: goal.detail, isSelected: isOn.wrappedValue) {
+        PickRow(title: goal.title, subtitle: goal.detail, symbol: goal.symbol, isSelected: isOn.wrappedValue) {
             isOn.wrappedValue.toggle()
         }
         .accessibilityHint(isOn.wrappedValue ? "Double-tap to turn off" : "Double-tap to turn on")

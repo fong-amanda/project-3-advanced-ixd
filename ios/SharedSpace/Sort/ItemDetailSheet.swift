@@ -46,13 +46,15 @@ struct ItemDetailSheet: View {
             }
             .onDisappear(perform: commitText)
             .inviteFlow(isPresented: $showAddGuest, room: room, items: room.liveItems)
-            .confirmationDialog("Remove \(item.name)?", isPresented: $confirmRemove, titleVisibility: .visible) {
-                Button("Remove", role: .destructive) {
+            .sheet(isPresented: $confirmRemove) {
+                // Same bottom sheet as deleting a room.
+                ConfirmSheet(title: "Remove \(item.name)?",
+                             message: "Use this for objects that aren’t really here.",
+                             confirmTitle: "Remove") {
+                    confirmRemove = false
                     SortActions.remove(item, sync: sync)
                     dismiss()
-                }
-            } message: {
-                Text("Use this for things that aren’t really here. To get rid of something, choose Donate or sell, or Throw out.")
+                } onCancel: { confirmRemove = false }
             }
         }
         .presentationDetents([.large])

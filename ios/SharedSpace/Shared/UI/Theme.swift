@@ -53,6 +53,8 @@ extension Color {
     static let tintSage = token("tintSage")
     static let tintSlate = token("tintSlate")
     static let tintBrick = token("tintBrick")
+    /// Orange, used sparingly: count badges only. Only Ink text on it (`onPhotoText`).
+    static let attention = token("attention")
 
     // Decisions (always shown with an icon and a word too)
     static let keep = accent
@@ -96,7 +98,7 @@ extension UIColor {
     }
 }
 
-// MARK: - Tones: selected states and tags (soft 135° gradient, darker text, thin matching outline)
+// MARK: - Tones: selected states and tags (flat tint, darker text, thin matching outline)
 
 enum Tone: CaseIterable, Hashable {
     case sage, slate, brick, brown
@@ -116,7 +118,8 @@ enum Tone: CaseIterable, Hashable {
     var end: Color { .token("tone\(name)End") }
     /// Outline for selected buttons only.
     var line: Color { .token("tone\(name)Line") }
-    var fill: LinearGradient { LinearGradient(colors: [start, end], startPoint: .topLeading, endPoint: .bottomTrailing) }
+    /// Flat fill for tags and selected states. No gradient: the page background is the only one.
+    var fill: Color { tint }
 
     /// The tone's strong colour, for icons on white.
     var icon: Color {

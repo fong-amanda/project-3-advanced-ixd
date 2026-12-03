@@ -105,7 +105,7 @@ struct CaptureConsentSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.l) {
                     IconCircle(symbol: "person.2", tone: .sage)
-                    Text("Before you scan").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+                    Text("Before you continue").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
                     Text("Anyone you invite to this room can see the scan, photo and items.")
                         .textRole(.body)
                     Text("Try to leave people, mail, screens and anything private out of view.")
@@ -117,7 +117,7 @@ struct CaptureConsentSheet: View {
                         .buttonStyle(.app(.primary))
                         .padding(.top, Space.s)
                     Button("Not now", action: onNotNow)
-                        .buttonStyle(.app(.neutral, size: .compact))
+                        .buttonStyle(.app(.neutral))
                         .frame(maxWidth: .infinity)
                 }
                 .fixedSize(horizontal: false, vertical: true)

@@ -86,13 +86,13 @@ struct RoomPlanView: View {
                         .aspectRatio(1, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: Radius.cardLarge, style: .continuous))
                     if canEditDesign {
-                        Text("Drag any furniture to move it, including things you’re keeping. Twist with two fingers to turn it. Drag the floor to look around; pinch to zoom.")
+                        Text("Drag any furniture to move it, including objects you’re keeping. Twist with two fingers to turn it. Drag the floor to look around; pinch to zoom.")
                             .textRole(.hint)
                     }
                 } else {
                     plan(resolved)
                     if canEditDesign {
-                        Text("Drag any furniture to move it, including things you’re keeping. Moves are saved in \(design?.name ?? Design.workingName); the room itself doesn’t change.")
+                        Text("Drag any furniture to move it, including objects you’re keeping. Moves are saved in \(design?.name ?? Design.workingName); the room itself doesn’t change.")
                             .textRole(.hint)
                     }
                 }
@@ -182,7 +182,7 @@ struct RoomPlanView: View {
         let open = items.filter { !$0.isDecided }.count
         let gone = resolved.leaving.count
         // Plan-only rooms never mention sorting: everything is simply in the room.
-        let status = !room.sortEnabled ? (items.isEmpty ? "Nothing in the room yet" : "\(items.count) thing\(items.count == 1 ? "" : "s") in the room")
+        let status = !room.sortEnabled ? (items.isEmpty ? "Nothing in the room yet" : "\(items.count) object\(items.count == 1 ? "" : "s") in the room")
             : open > 0 ? "\(open) not decided, shown where \(open == 1 ? "it is" : "they are")"
             : (gone > 0 ? "All decided, \(gone) leaving" : (items.isEmpty ? "Nothing listed yet" : "All decided"))
         return VStack(alignment: .leading, spacing: Space.m) {
@@ -598,8 +598,8 @@ struct RoomPlanView: View {
                     .buttonStyle(.app(.primary, size: .compact))
             }
             if shownCategory == .existing && !searching {
-                Text(room.sortEnabled ? "Things that are staying. They’re already in the plan; place a copy to try it somewhere else."
-                                      : "Things already in the room. They’re in the plan; place a copy to try it somewhere else.")
+                Text(room.sortEnabled ? "Objects that are staying. They’re already in the plan; place a copy to try it somewhere else."
+                                      : "Objects already in the room. They’re in the plan; place a copy to try it somewhere else.")
                     .textRole(.hint)
             }
 

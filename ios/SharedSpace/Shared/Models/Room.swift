@@ -124,7 +124,9 @@ final class Room {
     }
 
     var transformLine: String {
-        [currentUse, futureUse].filter { !$0.isEmpty }.joined(separator: " → ")
+        let parts = [currentUse, futureUse].filter { !$0.isEmpty }
+        guard parts.count == 2 else { return parts.first ?? "" }
+        return "\(parts[0]) to \(parts[1].prefix(1).lowercased() + parts[1].dropFirst())"
     }
 
     var floorAreaM2: Double { Double(widthCm * lengthCm) / 10_000 }
@@ -146,7 +148,7 @@ enum RoomGoal: String, CaseIterable, Identifiable, Sendable {
     /// On the goal cards ("Sort things").
     var title: String {
         switch self {
-        case .sort: "Sort things"
+        case .sort: "Sort objects"
         case .plan: "Plan the room"
         }
     }
