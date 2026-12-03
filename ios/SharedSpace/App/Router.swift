@@ -192,7 +192,7 @@ struct RoomView: View {
             // A goal that's off hides its tab; its items, decisions and layouts stay in the room.
             if room.sortEnabled {
                 Tab(RoomTab.items.title, systemImage: RoomTab.items.symbol, value: RoomTab.items) {
-                    NavigationStack { ItemsView(room: room).tabBarClearance(barHeight) }.toolbar(.hidden, for: .tabBar)
+                    NavigationStack { SortView(room: room).tabBarClearance(barHeight) }.toolbar(.hidden, for: .tabBar)
                 }
             }
             if room.planEnabled {

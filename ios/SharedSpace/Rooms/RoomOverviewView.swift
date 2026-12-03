@@ -13,6 +13,9 @@ struct RoomOverviewView: View {
     @Query private var designs: [Design]
     @State private var showInvite = false
     @State private var nudgeDismissed = false
+    @State private var deleting: Room?
+    @State private var leaving: Room?
+    @State private var showShape = false
 
     init(room: Room) {
         self.room = room
@@ -27,13 +30,6 @@ struct RoomOverviewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
                 if showsInviteNudge { inviteNudge }
-                if let photo = RoomPhotos.image(roomId: room.id, index: 0, revision: sync.photoRevision) {
-                    Image(uiImage: photo).resizable().scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: Size.cardImageMax)
-                        .clipShape(RoundedRectangle(cornerRadius: Radius.cardLarge, style: .continuous))
-                        .accessibilityLabel("Photo of the room")
-                }
-
                 VStack(alignment: .leading, spacing: Space.s) {
                     SectionLabel("Goals")
                     VStack(spacing: 0) {
@@ -54,13 +50,16 @@ struct RoomOverviewView: View {
                 VStack(alignment: .leading, spacing: Space.s) {
                     SectionLabel("Details")
                     VStack(spacing: 0) {
-                        if !room.transformLine.isEmpty {
-                            detailRow("Use", room.transformLine, opens: canEdit) { session.showSettings = true }
+                        detailRow("Name", room.name, opens: canEdit) { session.showSettings = true }
+                        Hairline(inset: Space.l)
+                        if !room.currentUse.isEmpty {
+                            detailRow("Now", room.currentUse, opens: canEdit) { session.showSettings = true }
                             Hairline(inset: Space.l)
                         }
-                        detailRow("Size", "\(room.unitSystem.roomLength(Double(room.widthCm))) × \(room.unitSystem.roomLength(Double(room.lengthCm)))\(room.measured ? "" : " · estimate")",
-                                  opens: canEdit) { session.showSettings = true }
-                        Hairline(inset: Space.l)
+                        if !room.futureUse.isEmpty {
+                            detailRow("Becoming", room.futureUse, opens: canEdit) { session.showSettings = true }
+                            Hairline(inset: Space.l)
+                        }
                         if canEdit {
                             detailRow("Goals", room.goals.map(\.tag).joined(separator: ", "), opens: true) { session.showGoals = true }
                             Hairline(inset: Space.l)
@@ -69,6 +68,28 @@ struct RoomOverviewView: View {
                     }
                     .listGroup()
                 }
+
+                // The room's measurements, each on its own row. The host changes them in one place.
+                VStack(alignment: .leading, spacing: Space.s) {
+                    SectionLabel("Size")
+                    VStack(spacing: 0) {
+                        detailRow("Width", room.unitSystem.roomLength(Double(room.widthCm)), opens: canEdit) { session.showSettings = true }
+                        Hairline(inset: Space.l)
+                        detailRow("Length", room.unitSystem.roomLength(Double(room.lengthCm)), opens: canEdit) { session.showSettings = true }
+                        Hairline(inset: Space.l)
+                        detailRow("Ceiling", room.unitSystem.roomLength(Double(room.heightCm)), opens: canEdit) { session.showSettings = true }
+                        Hairline(inset: Space.l)
+                        detailRow("Measured", room.measured ? "Yes" : "Estimate", opens: canEdit) { session.showSettings = true }
+                        if canEdit {
+                            Hairline(inset: Space.l)
+                            // The same editor as setup and the Redesign tab; nothing changes until Save.
+                            detailRow("Walls, doors & windows", "", opens: true) { showShape = true }
+                        }
+                    }
+                    .listGroup()
+                }
+
+                if !session.previewAsGuest { removeRow }
             }
             .pagePadding()
             .padding(.bottom, Size.floatingClearance)
@@ -76,6 +97,8 @@ struct RoomOverviewView: View {
         .pageBackground()
         .roomChrome(room)
         .inviteFlow(isPresented: $showInvite, room: room, items: items)
+        .roomRemoval(deleting: $deleting, leaving: $leaving)
+        .sheet(isPresented: $showShape) { ShapeEditorSheet(room: room) }
         .onAppear { nudgeDismissed = InviteNudge.isDismissed(room) }
     }
 
@@ -103,6 +126,24 @@ struct RoomOverviewView: View {
             }
         }
         .card(padding: Space.l, radius: Radius.tile)
+    }
+
+    /// The host deletes the room; a guest leaves it. Same brick row as every other removal.
+    private var removeRow: some View {
+        let hosting = context.realRole == .host
+        return Button(role: .destructive) {
+            if hosting { deleting = room } else { leaving = room }
+        } label: {
+            HStack(spacing: Space.m) {
+                Image(systemName: hosting ? "trash" : "rectangle.portrait.and.arrow.right").accessibilityHidden(true)
+                Text(hosting ? "Delete room" : "Leave room")
+            }
+            .font(.bodyText)
+            .foregroundStyle(Color.danger)
+            .frame(maxWidth: .infinity, minHeight: Size.tapTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// "Size   11′ 2″ × 12′ 6″  ›": a fact about the room, and where it's changed.

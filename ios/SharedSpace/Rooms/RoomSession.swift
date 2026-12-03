@@ -14,6 +14,8 @@ struct AddItemRequest: Identifiable {
 final class RoomSession {
     /// Host only: see the room the way the guest does ("View as Alex").
     var previewAsGuest = false
+    /// Set by the People tab: the "Waiting on" pill the Sort tab should open on.
+    var openSortTurn: SortView.Turn?
 
     var addItem: AddItemRequest?
     /// LiDAR room scan (RoomPlan). Only offered on phones that can scan.

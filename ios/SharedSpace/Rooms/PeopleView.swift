@@ -26,32 +26,44 @@ struct PeopleView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
-                Text("People & sharing").textRole(.sectionTitle).accessibilityAddTraits(.isHeader)
+                Text("People").textRole(.sectionTitle).accessibilityAddTraits(.isHeader)
+
+                if showsInviteCard { inviteCard }
+
                 VStack(spacing: Space.xs) {
                     personRow(.host)
                     if room.hasGuest {
                         Hairline(inset: Space.l + Size.avatar + Space.m)
                         personRow(.guest)
-                    } else if isHost {
-                        Hairline(inset: Space.l)
-                        Button { showAddGuest = true } label: { Label("Invite someone", systemImage: "plus") }
-                            .buttonStyle(.app(.primary))
-                            .padding(Space.l)
                     }
                 }
                 .listGroup()
 
-                if room.hasGuest {
-                    let theirs = items.filter { $0.owner == .guest }.count
-                    Text("\(theirs) of \(items.count) objects are \(SortRules.possessive(guest))")
-                        .textRole(.secondary)
-                }
-
-                if isHost && room.hasGuest && !room.guestHasJoined && sync.isShared {
-                    Button { showInvite = true } label: {
-                        Label(room.invitedAt == nil ? "Invite \(guest)" : "Invite \(guest) again", systemImage: "paperplane")
+                if !waiting.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        SectionLabel("Waiting")
+                        // One card per kind of waiting: what it is, then the objects themselves.
+                        ForEach(Array(waiting.enumerated()), id: \.offset) { _, row in
+                            // To read, not to tap: no chevrons, nothing opens.
+                            VStack(spacing: 0) {
+                                Text(row.text).textRole(.bodyStrong)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, Space.l).padding(.vertical, Space.m)
+                                    .frame(minHeight: Size.row)
+                                ForEach(row.items) { item in
+                                    Hairline(inset: Space.l)
+                                    HStack(spacing: Space.m) {
+                                        ItemThumb(item: item)
+                                        Text(item.name).textRole(.body).multilineTextAlignment(.leading)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, Space.l).padding(.vertical, Space.s)
+                                    .frame(minHeight: Size.row)
+                                }
+                            }
+                            .listGroup()
+                        }
                     }
-                    .buttonStyle(.app(.primary))
                 }
 
                 if sync.isShared {
@@ -60,7 +72,7 @@ struct PeopleView: View {
                             UIPasteboard.general.string = room.code
                             copied = true
                         }
-                        .buttonStyle(.app(.primary, size: .compact))
+                        .buttonStyle(.app(.neutral, size: .compact))
                     }
                     .accessibilityHint("Anyone with this code can join as the second person")
                 } else {
@@ -68,28 +80,17 @@ struct PeopleView: View {
                         .textRole(.secondary)
                 }
 
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    if !session.previewAsGuest {
-                        Button { showMyName = true } label: { Label("Change my name", systemImage: "person.crop.circle") }
-                            .buttonStyle(.app(.primary, size: .compact))
-                    }
-                    if isHost && !session.previewAsGuest {
-                        Button { session.showSettings = true } label: { Label("Room details", systemImage: "pencil") }
-                            .buttonStyle(.app(.primary, size: .compact))
-                    }
-                    if isHost && room.hasGuest {
-                        Button {
-                            session.previewAsGuest.toggle()
-                            router.roomTab = RoomTab.start(for: room)
-                        } label: {
-                            Label(session.previewAsGuest ? "Switch back to my view" : "View as \(guest)", systemImage: "eye")
+                // Rows that open something. While viewing as the other person the page is what
+                // they'd see; the banner on top switches back.
+                if !session.previewAsGuest {
+                    VStack(spacing: 0) {
+                        linkRow("Change my name") { showMyName = true }
+                        if isHost && room.hasGuest {
+                            Hairline(inset: Space.l)
+                            linkRow("View as \(guest)") { session.previewAsGuest = true }
                         }
-                        .buttonStyle(.app(.primary, size: .compact))
                     }
-                    if isHost && room.hasGuest && !room.guestHasJoined {
-                        Button { showAddGuest = true } label: { Label("Change their name", systemImage: "person") }
-                            .buttonStyle(.app(.primary, size: .compact))
-                    }
+                    .listGroup()
                 }
             }
             .pagePadding()
@@ -108,6 +109,76 @@ struct PeopleView: View {
                 if sync.isShared { showInvite = true }
             }
         }
+    }
+
+    // MARK: Invite
+
+    /// Until the other person has joined, inviting them is the page's one filled button.
+    private var showsInviteCard: Bool {
+        guard isHost, !session.previewAsGuest else { return false }
+        return !room.hasGuest || (!room.guestHasJoined && sync.isShared)
+    }
+
+    private var inviteCard: some View {
+        let theirs = items.filter { $0.owner == .guest }.count
+        return VStack(alignment: .leading, spacing: Space.m) {
+            if room.hasGuest {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(theirs == 0 ? "\(guest) isn’t in this room yet"
+                                     : "\(theirs) \(theirs == 1 ? "object here is" : "objects here are") \(SortRules.possessive(guest))")
+                        .textRole(.bodyStrong)
+                    if theirs > 0 { Text("\(guest) decides them after joining.").textRole(.secondary) }
+                }
+                Button { showInvite = true } label: {
+                    Label(room.invitedAt == nil ? "Invite \(guest)" : "Invite \(guest) again", systemImage: "paperplane")
+                }
+                .buttonStyle(.app(.primary))
+            } else {
+                Text("Sort this room with someone").textRole(.bodyStrong)
+                Button { showAddGuest = true } label: { Label("Invite someone", systemImage: "plus") }
+                    .buttonStyle(.app(.primary))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(padding: Space.l)
+    }
+
+    // MARK: Waiting
+
+    /// What's held up between the two people, as this person sees it. Rows with nothing don't show.
+    private var waiting: [(text: String, turn: SortView.Turn, items: [Item])] {
+        guard room.hasGuest else { return [] }
+        let me = context.me
+        let other = room.name(of: me.other)
+        let open = items.filter { !$0.isDecided }
+        func objects(_ n: Int) -> String { n == 1 ? "1 object" : "\(n) objects" }
+        var rows: [(text: String, turn: SortView.Turn, items: [Item])] = []
+        let askedOfMe = open.filter { SortRules.isAskedOf($0, me: me) }
+        if !askedOfMe.isEmpty { rows.append(("\(other) asked you about \(objects(askedOfMe.count))", .mine, askedOfMe)) }
+        let suggested = open.filter { $0.suggestion != nil && $0.suggestedBy == me.other }
+        if !suggested.isEmpty { rows.append(("\(other) suggested something for \(objects(suggested.count))", .mine, suggested)) }
+        let theirs = open.filter { $0.owner == Owner(me.other) }
+        if !theirs.isEmpty {
+            rows.append(("\(objects(theirs.count)) \(theirs.count == 1 ? "is" : "are") \(SortRules.possessive(other)) to decide", .theirs, theirs))
+        }
+        let iAsked = open.filter { $0.askBy == me }
+        if !iAsked.isEmpty { rows.append(("You asked \(other) about \(objects(iAsked.count))", .theirs, iAsked)) }
+        return rows
+    }
+
+    /// A row that opens something: text and a chevron, like the Room tab's Details rows.
+    private func linkRow(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Space.m) {
+                Text(title).textRole(.body).multilineTextAlignment(.leading)
+                Spacer(minLength: Space.m)
+                RowChevron()
+            }
+            .padding(.horizontal, Space.l).padding(.vertical, Space.m)
+            .frame(minHeight: Size.row)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func personRow(_ role: Role) -> some View {
@@ -338,12 +409,19 @@ struct InviteSheet: View {
 
     private var defaultMessage: String {
         let theirs = SortRules.items(items, belongingTo: .guest).count
-        let becoming = room.futureUse.isEmpty || room.futureUse == "Still deciding" ? "" : " to make it a \(room.futureUse.lowercased())"
-        let still = theirs > 0 ? "\(theirs) of your things are still in there. " : ""
+        // The room's own name, in quotes, so any name reads correctly ("Alex's old room", "MHCI").
+        let name = "“\(room.name)”"
+        let use = room.futureUse.lowercased()
+        let article = "aeiou".contains(use.prefix(1)) ? "an" : "a"
+        let doing = room.futureUse.isEmpty || room.futureUse == "Still deciding"
+            ? "I’m sorting out \(name)" : "I’m turning \(name) into \(article) \(use)"
+        let ask = theirs > 0
+            ? " and \(theirs) of your things \(theirs == 1 ? "is" : "are") still in it. Can you tell me what you’d like done with \(theirs == 1 ? "it" : "them")?"
+            : ". Can you help me decide what happens to what’s in it?"
         return """
-        Hi \(room.name(of: .guest)), I’m sorting out the \(room.name.lowercased())\(becoming). \(still)\
-        Could you say what should happen to them? Open Shared Space, tap I’m invited and enter the code \(room.code), or open this link:
+        Hi \(room.name(of: .guest)), \(doing)\(ask)
         \(Backend.joinURL(code: room.code).absoluteString)
+        Or open Shared Space and enter code \(room.code).
         """
     }
 }

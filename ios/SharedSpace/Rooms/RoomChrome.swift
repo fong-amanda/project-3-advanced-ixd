@@ -5,6 +5,7 @@ import SwiftUI
 /// Also shows a banner while the host previews the guest's view.
 struct RoomChrome<Trailing: View>: ViewModifier {
     let room: Room
+    var showsMenu = false
     @ViewBuilder var trailing: Trailing
     @Environment(SyncEngine.self) private var sync
     @Environment(Router.self) private var router
@@ -30,12 +31,23 @@ struct RoomChrome<Trailing: View>: ViewModifier {
                     ToolbarItem(placement: .principal) { Color.clear.accessibilityHidden(true) }
                 }
                 ToolbarItem(placement: .topBarLeading) {
-                    BackButton(label: "Back to rooms") { router.closeRoom() }
+                    // While viewing as the other person, Back ends that view and returns to People,
+                    // where it was started; otherwise it leaves the room.
+                    if session.previewAsGuest {
+                        BackButton(label: "Back to my view") {
+                            togglePreview()
+                            router.roomTab = .people
+                        }
+                    } else {
+                        BackButton(label: "Back to rooms") { router.closeRoom() }
+                    }
                 }
                 .plainToolbarBackground()
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     trailing
-                    menu
+                    // The ⋯ menu is off: room goals, details, sharing, "View as" and Delete are
+                    // rows on the Room tab.
+                    if showsMenu { menu }
                 }
             }
             .safeAreaInset(edge: .top, spacing: Space.xs) {
@@ -110,8 +122,8 @@ struct RoomChrome<Trailing: View>: ViewModifier {
 
     private func togglePreview() {
         withMotion(reduceMotion: reduceMotion, fade: true) {
+            // Stays on the tab it was switched from.
             session.previewAsGuest.toggle()
-            router.roomTab = room.sortEnabled ? .items : .room
         }
     }
 }
