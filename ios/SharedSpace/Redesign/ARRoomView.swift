@@ -1,5 +1,7 @@
 import ARKit
 import AVFoundation
+import CoreImage
+import MetalKit
 import RealityKit
 import SwiftUI
 import UIKit
@@ -93,11 +95,10 @@ struct ARRoomView: View {
                        text: "To see furniture in your room, allow Shared Space to use the camera. The camera view stays on your iPhone.",
                        settings: true)
             } else if camera == .authorized {
-                ARViewContainer(model: ar)
+                // No SwiftUI accessibility modifiers here: wrapping the ARView in an accessibility
+                // element stops it drawing the camera (black screen). The ARView labels itself.
+                ARViewContainer(model: ar, floorFound: ar.floorFound)
                     .ignoresSafeArea()
-                    .accessibilityElement()
-                    .accessibilityLabel("Camera view of your room")
-                    .accessibilityHint(ar.floorFound ? "Use Place here to put the chosen piece in front of you." : "")
                 overlays
             }
         }
@@ -326,10 +327,83 @@ struct ARRoomView: View {
 
 // MARK: - The AR view
 
+/// Draws ARKit's camera picture, cropped and turned exactly as the ARView shows the world over it.
+private final class CameraFeedView: MTKView {
+    private let queue: MTLCommandQueue?
+    private let context: CIContext?
+    private var image: CVPixelBuffer?
+    private var displayTransform: CGAffineTransform = .identity
+
+    // UIKit's init(frame:) arrives here with no device, so it always picks one.
+    override init(frame: CGRect, device: MTLDevice?) {
+        let device = device ?? MTLCreateSystemDefaultDevice()
+        queue = device?.makeCommandQueue()
+        context = device.map { CIContext(mtlDevice: $0, options: [.cacheIntermediates: false]) }
+        super.init(frame: frame, device: device)
+        framebufferOnly = false
+        isPaused = true
+        enableSetNeedsDisplay = false
+        colorPixelFormat = .bgra8Unorm
+        backgroundColor = .black
+        isAccessibilityElement = false
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func show(_ frame: ARFrame) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let orientation = window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
+        displayTransform = frame.displayTransform(for: orientation, viewportSize: bounds.size)
+        image = frame.capturedImage
+        draw()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let pixels = image, let context, let queue, let drawable = currentDrawable,
+              let buffer = queue.makeCommandBuffer() else { return }
+        let size = drawableSize
+        let camera = CIImage(cvPixelBuffer: pixels)
+        // Camera pixels → ARKit's normalised image space (top-left origin) → normalised view
+        // space → drawable pixels (Core Image's bottom-left origin).
+        let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1)
+        let toView = CGAffineTransform(scaleX: 1 / camera.extent.width, y: 1 / camera.extent.height)
+            .concatenating(flip)
+            .concatenating(displayTransform)
+            .concatenating(flip)
+            .concatenating(CGAffineTransform(scaleX: size.width, y: size.height))
+        let picture = camera.transformed(by: toView)
+        context.render(picture, to: drawable.texture, commandBuffer: buffer,
+                       bounds: CGRect(origin: .zero, size: size), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        buffer.present(drawable)
+        buffer.commit()
+        image = nil   // don't hold ARKit's buffer between frames
+    }
+}
+
+/// An ARView that says when it's on screen with a real size, so the camera starts then.
+private final class SessionARView: ARView {
+    var onReady: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard window != nil, bounds.width > 0, bounds.height > 0, let ready = onReady else { return }
+        onReady = nil
+        ready()
+    }
+}
+
 private struct ARViewContainer: UIViewRepresentable {
     let model: ARPlacementModel
-    func makeUIView(context: Context) -> ARView { model.makeView() }
-    func updateUIView(_ view: ARView, context: Context) {}
+    var floorFound: Bool
+    func makeUIView(context: Context) -> UIView {
+        let view = model.makeView()
+        view.isAccessibilityElement = true
+        view.accessibilityLabel = "Camera view of your room"
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        view.accessibilityHint = floorFound ? "Use Place here to put the chosen piece in front of you." : nil
+    }
 }
 
 /// Runs the AR session, lines it up with the room, and owns the pieces on screen.
@@ -401,24 +475,54 @@ final class ARPlacementModel: NSObject, ARSessionDelegate, UIGestureRecognizerDe
     @ObservationIgnored private var twistStart: Float = 0
     /// Plan pieces whose entity is still loading, so they aren't added twice.
     @ObservationIgnored private var loadingPlacements: Set<UUID> = []
+    // Keeping the camera running.
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var stopped = false
+    @ObservationIgnored private var frameArrived = false
+    @ObservationIgnored private var restarts = 0
+    /// How much of the extras to leave off after a failed start or a black picture:
+    /// 0 everything, 1 no people cut-out, 2 also no room mesh, 3 also no reflections.
+    @ObservationIgnored private var fallback = 0
+    /// The camera picture, drawn by the app under a see-through ARView (see CameraFeedView).
+    @ObservationIgnored private var cameraFeed: CameraFeedView?
+    @ObservationIgnored private var lastMap: ARWorldMap?
+    @ObservationIgnored private var frameWatch: Task<Void, Never>?
+    @ObservationIgnored private var foreground: NSObjectProtocol?
 
-    func makeView() -> ARView {
-        let view = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
+    /// The camera picture with the ARView over it.
+    func makeView() -> UIView {
+        let container = UIView()
+        container.backgroundColor = .black
+        let feed = CameraFeedView(frame: .zero, device: MTLCreateSystemDefaultDevice())
+        feed.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(feed)
+        cameraFeed = feed
+        let view = makeARView()
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(view)
+        return container
+    }
+
+    private func makeARView() -> ARView {
+        let view = SessionARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
         arView = view
         view.session.delegate = self
         view.scene.addAnchor(world)
-
-        // A saved map (from the scan, or an earlier line-up) means AR can find the room by itself.
-        if let roomId, let map = RoomFrame.worldMap(roomId), let saved = RoomFrame.load(roomId) {
-            savedFrame = saved
-            alignment = .relocalizing
-            run(map: map)
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(20))
-                if self?.alignment == .relocalizing { self?.relocalizeIsSlow = true }
-            }
-        } else {
-            run(map: nil)
+        // RealityKit's own camera background goes black once a RealityView (the 3D room) has been
+        // shown in the app (a RealityKit bug), so the ARView draws only the furniture, over a
+        // clear background, and CameraFeedView underneath draws the camera.
+        view.environment.background = .color(.clear)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.layer.isOpaque = false
+        view.layer.sublayers?.forEach { $0.isOpaque = false }
+        // Starting the camera before the view is on screen with a real size can leave it black
+        // (the camera light on, nothing drawn), so the session starts once it's laid out.
+        view.onReady = { [weak self] in self?.start() }
+        foreground = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.restartIfStalled() }
         }
 
         // Apple's coaching overlay until the floor (or the room) is found.
@@ -442,26 +546,75 @@ final class ARPlacementModel: NSObject, ARSessionDelegate, UIGestureRecognizerDe
         return view
     }
 
+    /// First run, once the view is on screen.
+    private func start() {
+        guard !started else { return }
+        started = true
+        // A saved map (from the scan, or an earlier line-up) means AR can find the room by itself.
+        if let roomId, let map = RoomFrame.worldMap(roomId), let saved = RoomFrame.load(roomId) {
+            savedFrame = saved
+            alignment = .relocalizing
+            run(map: map)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(20))
+                if self?.alignment == .relocalizing { self?.relocalizeIsSlow = true }
+            }
+        } else {
+            run(map: nil)
+        }
+    }
+
     private func run(map: ARWorldMap?, reset: Bool = false) {
         guard let arView else { return }
+        lastMap = map
         let config = ARWorldTrackingConfiguration()
         config.planeDetection = [.horizontal, .vertical]
-        config.environmentTexturing = .automatic
+        config.environmentTexturing = fallback >= 3 ? .none : .automatic
         config.initialWorldMap = map
-        if hasLiDAR {
+        if hasLiDAR && fallback < 2 {
             // The room's mesh lets real furniture hide pieces behind it.
             config.sceneReconstruction = .mesh
             arView.environment.sceneUnderstanding.options.insert(.occlusion)
+        } else {
+            arView.environment.sceneUnderstanding.options.remove(.occlusion)
         }
-        if ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth) {
+        if fallback < 1, ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth) {
             config.frameSemantics.insert(.personSegmentationWithDepth)   // people walk in front of pieces
         }
+        frameArrived = false
         arView.session.run(config, options: reset ? [.resetTracking, .removeExistingAnchors] : [])
+        watchForFrames()
+    }
+
+    /// If no camera picture arrives soon after starting, start again (once more without the extras).
+    private func watchForFrames() {
+        frameWatch?.cancel()
+        frameWatch = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard let self, !Task.isCancelled, !self.stopped, !self.frameArrived else { return }
+            self.restarts += 1
+            if self.restarts > 3 { return }
+            if self.restarts >= 2 { self.fallback = max(self.fallback, 2) }
+            self.arView?.session.pause()
+            self.run(map: self.lastMap, reset: true)
+        }
+    }
+
+    /// Back from the background (or a call), the camera sometimes doesn't come back by itself.
+    private func restartIfStalled() {
+        guard started, !stopped else { return }
+        restarts = 0
+        frameArrived = false
+        watchForFrames()
     }
 
     /// Closing: a line-up made by hand is kept (as a map of the room, on this phone) so next time
     /// AR finds the room by itself.
     func stop() {
+        stopped = true
+        frameWatch?.cancel()
+        if let foreground { NotificationCenter.default.removeObserver(foreground) }
+        foreground = nil
         guard let arView else { return }
         let session = arView.session
         if case .aligned(byHand: true) = alignment, let frame, let roomId {
@@ -475,6 +628,30 @@ final class ARPlacementModel: NSObject, ARSessionDelegate, UIGestureRecognizerDe
     }
 
     // MARK: Session
+
+    nonisolated func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        MainActor.assumeIsolated {
+            if !frameArrived { frameArrived = true }
+            cameraFeed?.show(frame)
+        }
+    }
+
+    nonisolated func session(_ session: ARSession, didFailWithError error: Error) {
+        MainActor.assumeIsolated {
+            // Usually a feature this phone can't run alongside the rest: start again without the extras.
+            guard !stopped, fallback < 3 else { return }
+            fallback += 1
+            run(map: lastMap, reset: true)
+        }
+    }
+
+    nonisolated func sessionInterruptionEnded(_ session: ARSession) {
+        MainActor.assumeIsolated {
+            guard started, !stopped else { return }
+            restarts = 0
+            run(map: lastMap)
+        }
+    }
 
     nonisolated func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
         MainActor.assumeIsolated { noteFloor(anchors) }

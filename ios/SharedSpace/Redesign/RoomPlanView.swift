@@ -226,7 +226,10 @@ struct RoomPlanView: View {
     private func stage(_ resolved: ResolvedDesign) -> some View {
         ZStack {
             if planView == .model {
-                model(resolved)
+                // Only one 3D view draws at a time: the room model pauses while AR has the camera.
+                Group {
+                    if showAR { Color.stage } else { model(resolved) }
+                }
                     .aspectRatio(1, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: Radius.cardLarge, style: .continuous))
             } else {
