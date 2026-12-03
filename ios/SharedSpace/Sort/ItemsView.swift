@@ -235,6 +235,11 @@ struct ItemsView: View {
             }
             .onChange(of: view) { regroup(); expanded = []; collapsed = [] }
             .onChange(of: filter) { regroup() }
+            // Whose a thing is decides its group, so a new owner (chosen here or on the other phone)
+            // moves it at once. Decisions still leave rows in place until the next regroup.
+            .onChange(of: owners) { old, new in
+                if old.contains(where: { id, owner in new[id].map { $0 != owner } ?? false }) { regroup() }
+            }
         }
         // Back on Sort (from another tab or the cards): group things by where they are now.
         .onAppear {
@@ -600,6 +605,8 @@ struct ItemsView: View {
     }
 
     /// Puts things in their groups as they are now. Only on a tab, filter or Sort change, or a pull.
+    private var owners: [UUID: String] { Dictionary(items.map { ($0.id, $0.ownerRaw) }, uniquingKeysWith: { a, _ in a }) }
+
     private func regroup() {
         arrangement = makeArrangement()
         pendingHide = []
