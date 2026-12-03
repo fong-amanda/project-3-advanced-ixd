@@ -9,6 +9,7 @@ struct RoomPlanView: View {
     let room: Room
     @Environment(SyncEngine.self) private var sync
     @Environment(RoomSession.self) private var session
+    @Environment(Router.self) private var router
     @Environment(\.captureConsent) private var consent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query private var items: [Item]
@@ -27,6 +28,19 @@ struct RoomPlanView: View {
     @State private var showHidden = false
     @State private var showShape = false
     @State private var showCredits = false
+    @State private var showVersions = false
+    @State private var showSave = false
+    @State private var showShare = false
+    @State private var showCatalogue = false
+    @State private var showCatalogueCredits = false
+    @State private var showFilter = false
+    @State private var filterTypes: Set<CatalogPiece.Category> = []
+    @State private var filterStyles: Set<String> = []
+    @State private var filterBrands: Set<String> = []
+    @State private var fitsOnly = false
+    @State private var fullScreen = false
+    /// The selected piece's bar is showing arrows and turns instead of its actions.
+    @State private var nudging = false
     /// "View in your room": the live AR view, and the piece chosen when it opens.
     @State private var showAR = false
     @State private var arInitialPiece: CatalogPiece?
@@ -43,7 +57,8 @@ struct RoomPlanView: View {
         let at = Date()
     }
 
-    enum PlanViewMode: Hashable { case floorPlan, model }
+    /// `.ar` is never the stored view: choosing it on the switch opens the camera over the page.
+    enum PlanViewMode: Hashable { case floorPlan, model, ar }
 
 
     init(room: Room) {
@@ -68,158 +83,113 @@ struct RoomPlanView: View {
 
     var body: some View {
         let resolved = resolved
+        return sheets(chrome(page(resolved), resolved), resolved)
+    }
+
+    // MARK: Page
+
+    /// The plan first; then what's in the layout. Choosing a layout, the Plan/3D switch and full
+    /// screen sit on the picture; furniture is added from a sheet; a selected piece gets a bar.
+    private func page(_ resolved: ResolvedDesign) -> some View {
         ScrollViewReader { proxy in
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.l) {
-                header(resolved)
-                versions
-                ChipPicker(options: [.init(value: PlanViewMode.floorPlan, title: "Floor plan"),
-                                            .init(value: PlanViewMode.model, title: "3D")], selection: $planView)
-                    .id(Self.roomViewAnchor)
-                if planView == .model {
-                    // Things leaving the room are left out unless "Show them" is on.
-                    RoomModelView(room: room, entries: resolved.entries, showGhosts: showHidden,
-                                  selectedId: selectedPiece, onSelect: { id in selectedPiece = id },
-                                  movableIds: movableIds(resolved),
-                                  onMovePiece: canEditDesign ? { id, x, z, yaw in move(id, x: x, z: z, yaw: yaw, in: resolved) } : nil,
-                                  highlightId: highlight?.placementId)
-                        .aspectRatio(1, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: Radius.cardLarge, style: .continuous))
-                    if canEditDesign {
-                        Text("Drag any furniture to move it, including objects you’re keeping. Twist with two fingers to turn it. Drag the floor to look around; pinch to zoom.")
-                            .textRole(.hint)
-                    }
-                } else {
-                    plan(resolved)
-                    if canEditDesign {
-                        Text("Drag any furniture to move it, including objects you’re keeping. Moves are saved in \(design?.name ?? Design.workingName); the room itself doesn’t change.")
-                            .textRole(.hint)
-                    }
-                }
-                if let entry = resolved.entries.first(where: { $0.id == selectedPiece && $0.style == .newPiece }),
-                   let p = resolved.pieces.first(where: { $0.placement.id == entry.id }), canEditDesign {
-                    pieceBar(entry, placement: p.placement, piece: p.piece)
-                } else if canEditDesign,
-                          let entry = resolved.entries.first(where: { $0.id == selectedPiece && $0.style != .newPiece && !$0.isGhost }),
-                          let item = items.first(where: { $0.id == entry.id }) {
-                    itemBar(entry, item: item, resolved: resolved)
-                }
-                notes(resolved)
-                reaction
-                if isHost {
-                    if design?.locked == true {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.l) {
+                    header(resolved).id(Self.roomViewAnchor)
+                    sharedBar
+                    stage(resolved)
+                    notes(resolved)
+                    guestReaction
+                    if isHost, let design, design.locked {
                         Button("Continue from this version") {
-                            if let design {
-                                let working = DesignActions.continueFrom(design, room: room, existing: designs, sync: sync)
-                                pick(working)
-                                sync.activity = ActivityEvent(text: "Continuing from \(design.name)", symbol: "doc.on.doc", status: nil)
-                            }
+                            let working = DesignActions.continueFrom(design, room: room, existing: designs, sync: sync)
+                            pick(working)
+                            sync.activity = ActivityEvent(text: "Continuing from \(design.name)", symbol: "doc.on.doc", status: nil)
                         }
                         .buttonStyle(.app(.neutral))
-                    } else {
-                        catalogue(resolved) { piece in place(piece) }
                     }
-                } else {
-                    pieceList(resolved)
+                    if selected(resolved) == nil { pieceRows(resolved) }
                 }
+                .pagePadding()
             }
-            .pagePadding()
-        }
-        .onChange(of: scrollRequest) {
-            withMotion(Motion.screen, reduceMotion: reduceMotion) { proxy.scrollTo(Self.roomViewAnchor, anchor: .top) }
-        }
+            .onChange(of: scrollRequest) {
+                withMotion(Motion.screen, reduceMotion: reduceMotion) { proxy.scrollTo(Self.roomViewAnchor, anchor: .top) }
+            }
         }
         .pageBackground()
-        .undoBanner($justPlaced, text: justPlaced.map { $0.fits ? "Added \($0.name). Drag it to move it." :
-                                                     "Added \($0.name), but there’s no free space where it fits. Drag it somewhere or remove it." } ?? "") { added in
-            if let p = designs.flatMap(\.livePlacements).first(where: { $0.id == added.placementId }) {
-                DesignActions.remove(p, sync: sync)
-                if selectedPiece == added.placementId { selectedPiece = nil }
-                highlight = nil
+        .safeAreaInset(edge: .bottom) { selectionBar(resolved) }
+    }
+
+    /// The room's bar (Save and Share at the top right) and this tab's own sheets.
+    private func chrome<V: View>(_ view: V, _ resolved: ResolvedDesign) -> some View {
+        view
+            .roomChrome(room) { toolbarActions }
+            .onChange(of: selectedPiece) { nudging = false }
+            .sheet(isPresented: $showVersions) { versionsSheet }
+            .sheet(isPresented: $showSave) {
+                SaveVersionSheet(suggested: "Version \(designs.filter { $0.locked && $0.name.hasPrefix("Version") }.count + 1)") { name in
+                    guard let design else { return }
+                    let v = DesignActions.saveVersion(of: design, named: name, room: room, existing: designs, sync: sync)
+                    sync.activity = ActivityEvent(text: "Saved as \(v.name)", symbol: "checkmark", status: nil)
+                }
             }
-        }
-        .roomChrome(room)
-        .sheet(isPresented: $showShape) { ShapeEditorSheet(room: room) }
-        .sheet(isPresented: $showCredits) { FurnitureCreditsView() }
-        #if DEBUG
-        .onAppear { if DemoData.show3D { planView = .model } }
-        #endif
-        .sheet(item: $detailPiece) { piece in
-            PieceDetailSheet(piece: piece, units: units, room: room, fits: fitsRoom(piece, in: resolved),
-                             canPlace: isHost && !(design?.locked ?? false)) {
-                detailPiece = nil
-                place(piece)
-            } onViewInRoom: {
-                // Close the sheet, then open AR with this piece chosen.
-                detailPiece = nil
-                arInitialPiece = piece
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showAR = true }
+            .sheet(isPresented: $showShare) {
+                SharePlanSheet(guest: room.hasGuest ? room.name(of: .guest) : nil, layout: layoutTitle) {
+                    guard let design else { return }
+                    let shared = DesignActions.share(design, room: room, existing: designs, sync: sync)
+                    session.planDesignPicked = true
+                    session.planDesignId = shared.id
+                    sync.activity = ActivityEvent(text: "Shared with \(room.name(of: .guest))", symbol: "paperplane", status: nil)
+                } onInvite: {
+                    router.roomTab = .people
+                }
             }
-        }
-        .fullScreenCover(isPresented: $showAR, onDismiss: { arInitialPiece = nil }) {
-            arView(resolved)
-        }
-        .sheet(isPresented: $showCustom) {
-            CustomPieceSheet(units: units) { name, w, d, h in
-                let piece = Catalogue.piece(Catalogue.customId(name: name, w: w, d: d, h: h), items: items)!
-                place(piece)
-                category = .custom
+            .sheet(isPresented: $showCatalogue) { catalogueSheet(resolved) }
+            .fullScreenCover(isPresented: $fullScreen) { fullScreenView(resolved) }
+    }
+
+    private func sheets<V: View>(_ view: V, _ resolved: ResolvedDesign) -> some View {
+        view
+            .sheet(isPresented: $showShape) { ShapeEditorSheet(room: room) }
+            .sheet(isPresented: $showCredits) { FurnitureCreditsView() }
+            #if DEBUG
+            .onAppear { if DemoData.show3D { planView = .model } }
+            #endif
+            .sheet(item: $detailPiece) { piece in
+                PieceDetailSheet(piece: piece, units: units, room: room, fits: fitsRoom(piece, in: resolved),
+                                 canPlace: isHost && !(design?.locked ?? false)) {
+                    detailPiece = nil
+                    place(piece)
+                } onViewInRoom: {
+                    // Close the sheet, then open AR with this piece chosen.
+                    detailPiece = nil
+                    arInitialPiece = piece
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showAR = true }
+                }
             }
-        }
-        .sheet(isPresented: $showPreview) {
-            if let design { PlanPreviewSheet(room: room, design: design, items: items, designs: designs) }
-        }
-        .sheet(isPresented: $showReactNote) {
-            ReactNoteSheet(hostName: room.name(of: .host), initial: reactionTarget?.reactionNote ?? "") { note in
-                if let target = reactionTarget { sync.setReaction(target, ok: false, note: note, as: context.realRole) }
+            .fullScreenCover(isPresented: $showAR, onDismiss: { arInitialPiece = nil }) {
+                arView(resolved)
             }
-        }
+            .sheet(isPresented: $showCustom) {
+                CustomPieceSheet(units: units) { name, w, d, h in
+                    let piece = Catalogue.piece(Catalogue.customId(name: name, w: w, d: d, h: h), items: items)!
+                    place(piece)
+                    filterTypes = [.custom]
+                }
+            }
+            .sheet(isPresented: $showReactNote) {
+                ReactNoteSheet(hostName: room.name(of: .host), initial: reactionTarget?.reactionNote ?? "") { note in
+                    if let target = reactionTarget { sync.setReaction(target, ok: false, note: note, as: context.realRole) }
+                }
+            }
     }
 
     // MARK: Header
 
     private func header(_ resolved: ResolvedDesign) -> some View {
-        let open = items.filter { !$0.isDecided }.count
-        let gone = resolved.leaving.count
-        // Plan-only rooms never mention sorting: everything is simply in the room.
-        let status = !room.sortEnabled ? (items.isEmpty ? "Nothing in the room yet" : "\(items.count) object\(items.count == 1 ? "" : "s") in the room")
-            : open > 0 ? "\(open) not decided, shown where \(open == 1 ? "it is" : "they are")"
-            : (gone > 0 ? "All decided, \(gone) leaving" : (items.isEmpty ? "Nothing listed yet" : "All decided"))
         return VStack(alignment: .leading, spacing: Space.m) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text(room.futureUse.isEmpty || room.futureUse == "Still deciding" ? "Proposed layout" : room.futureUse)
                     .font(.sectionTitle).accessibilityAddTraits(.isHeader)
-                Text(status).textRole(.secondary)
-            }
-            if !DeviceCapabilities.isSimulator {
-                Button { showAR = true } label: { Label("View in your room", systemImage: "arkit") }
-                    .buttonStyle(.app(.neutral))
-                    .accessibilityHint("Opens the camera and shows furniture at its real size")
-            }
-            Button { if isHost { session.showSettings = true } } label: {
-                KVRow(label: "Room",
-                      value: "\(units.roomLength(Double(room.widthCm))) × \(units.roomLength(Double(room.lengthCm)))\(room.measured ? "" : " · estimate")") {
-                    if isHost { Text(room.measured ? "Edit" : "Measure").font(.detailStrong).foregroundStyle(Color.accent) }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!isHost)
-            if isHost {
-                FlowLayout(spacing: Space.l) {
-                    Button { showShape = true } label: { Label("Walls, doors & windows", systemImage: "square.on.square.dashed") }
-                        .buttonStyle(.app(.primary, size: .compact))
-                    if DeviceCapabilities.canScanRooms {
-                        Button { consent { session.showScan = true } } label: {
-                            Label(room.isScanned ? "Rescan with LiDAR" : "Scan with LiDAR", systemImage: "viewfinder")
-                        }
-                        .buttonStyle(.app(.primary, size: .compact))
-                    }
-                }
-            }
-            if !room.measured {
-                Text("Drafting with estimated dimensions. Fit checks turn on once the room is measured.")
-                    .textRole(.hint)
             }
             if isHost && room.futureUse.isEmpty {
                 VStack(alignment: .leading, spacing: Space.s) {
@@ -238,36 +208,165 @@ struct RoomPlanView: View {
         }
     }
 
-    // MARK: Versions
+    /// Save and Share, top right: the two things done with a finished layout.
+    @ViewBuilder private var toolbarActions: some View {
+        if isHost, let design, !design.livePlacements.isEmpty {
+            if !design.locked {
+                Button("Save") { showSave = true }
+                    .font(.buttonCompact)
+                    .foregroundStyle(Color.accent)
+            }
+            Button { showShare = true } label: { ToolbarIcon(symbol: "paperplane") }
+                .accessibilityLabel("Share this layout")
+        }
+    }
 
-    private var versions: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            ChipPicker(
-                options: [.init(value: UUID?.none, title: "Current room")] + designs.map {
-                    .init(value: Optional($0.id), title: $0.name, symbol: $0.guestLikes ? "hand.thumbsup.fill" : nil,
-                          symbolLabel: "Looks good to \(room.name(of: .guest))")
-                },
-                selection: Binding(get: { design?.id }, set: { id in pick(designs.first { $0.id == id }) }),
-                accessibilityLabel: "Room versions")
-            if isHost {
-                FlowLayout(spacing: Space.l) {
-                    if let design, !design.locked, !design.livePlacements.isEmpty {
-                        Button {
-                            let v = DesignActions.saveVersion(of: design, room: room, existing: designs, sync: sync)
-                            sync.activity = ActivityEvent(text: "Saved as \(v.name)", symbol: "checkmark", status: nil)
-                        } label: { Label("Save a version", systemImage: "plus") }
-                            .buttonStyle(.app(.primary, size: .compact))
-                    }
-                    if let design, !design.livePlacements.isEmpty {
-                        Button { showPreview = true } label: { Label("Preview plan", systemImage: "eye") }
-                            .buttonStyle(.app(.primary, size: .compact, width: .hug))
-                    }
-                }
-                if let sharedDesign, room.hasGuest {
-                    Text("Shared with \(room.name(of: .guest)): \(sharedDesign.name)").textRole(.secondary)
-                }
+    // MARK: The picture
+
+    private func stage(_ resolved: ResolvedDesign) -> some View {
+        ZStack {
+            if planView == .model {
+                model(resolved)
+                    .aspectRatio(1, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.cardLarge, style: .continuous))
+            } else {
+                plan(resolved)
             }
         }
+        .overlay(alignment: .topTrailing) { planSwitch(ar: true).padding(Space.s) }
+        .overlay(alignment: .bottomTrailing) {
+            IconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen", filled: true) { fullScreen = true }
+                .padding(Space.s)
+        }
+    }
+
+    private func model(_ resolved: ResolvedDesign) -> some View {
+        RoomModelView(room: room, entries: resolved.entries, showGhosts: true, showsLeavingLabels: false,
+                      selectedId: selectedPiece, onSelect: { id in selectedPiece = id },
+                      movableIds: movableIds(resolved),
+                      onMovePiece: canEditDesign ? { id, x, z, yaw in move(id, x: x, z: z, yaw: yaw, in: resolved) } : nil,
+                      highlightId: highlight?.placementId)
+    }
+
+    /// "Plan | 3D | AR" on the picture. AR opens the camera full screen and leaves the view as it was.
+    private func planSwitch(ar: Bool) -> some View {
+        // AR isn't a third view: it's offered for a selected piece, in its bar.
+        let options: [(PlanViewMode, String)] = [(.floorPlan, "Plan"), (.model, "3D")]
+        return PictureSwitch(options: options, selection: Binding(get: { planView }, set: { new in
+            if new == .ar { showAR = true } else { planView = new }
+        }))
+    }
+
+    /// The plan or 3D room over the whole screen, with the same switch and the same bar.
+    private func fullScreenView(_ resolved: ResolvedDesign) -> some View {
+        Group {
+            if planView == .model {
+                model(resolved).ignoresSafeArea()
+            } else {
+                plan(resolved).padding(.horizontal, Space.m)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.stage.ignoresSafeArea())
+        .overlay(alignment: .topLeading) {
+            BackButton(label: "Close", symbol: "xmark") { fullScreen = false }
+                .padding(.horizontal, Space.l).padding(.top, Space.s)
+        }
+        .overlay(alignment: .topTrailing) {
+            planSwitch(ar: false).padding(.horizontal, Space.l).padding(.top, Space.s)
+        }
+        .safeAreaInset(edge: .bottom) { selectionBar(resolved) }
+    }
+
+    // MARK: Layouts
+
+    /// "Draft" is a state, so the chip can't be read as a button that makes a new layout.
+    static let newLayoutName = "Draft"
+    static let originalName = "Original"
+
+    /// The host starts on the layout being worked on (it's created with the first change).
+    private var onNewLayout: Bool { design == nil && isHost && !session.planDesignPicked }
+
+    private var layoutTitle: String {
+        guard let design else { return onNewLayout ? Self.newLayoutName : Self.originalName }
+        return design.locked ? design.name : Self.newLayoutName
+    }
+
+    /// Which layout the picture shows, on the picture. Opens the list of layouts.
+    private var versionCapsule: some View {
+        Button { showVersions = true } label: {
+            HStack(spacing: Space.xs) {
+                // "Layout:" says what the chip is; the name says which one.
+                Text("Layout:").foregroundStyle(Color.textSecondary).fixedSize()
+                Text(layoutTitle).lineLimit(1)
+                Image(systemName: "chevron.down").font(.badge).accessibilityHidden(true)
+            }
+            .font(.detailStrong)
+            .foregroundStyle(Color.textPrimary)
+            .padding(.horizontal, Space.m)
+            .frame(minHeight: Size.tapTarget - Space.xs)
+            .background(Color.surface, in: Capsule())
+            .elevation(.card)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("Layout: \(layoutTitle)")
+        .accessibilityHint("Chooses another layout")
+    }
+
+    private var versionsSheet: some View {
+        let guest = room.name(of: .guest)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: Space.l) {
+                Text("Layout").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+                VStack(spacing: 0) {
+                    versionRow(Self.originalName, "The room as it is today", isOn: design == nil && !onNewLayout) { pick(nil) }
+                    if isHost && !designs.contains(where: { !$0.locked }) {
+                        Hairline()
+                        versionRow(Self.newLayoutName, "The layout you’re working on", isOn: onNewLayout) {
+                            pick(DesignActions.workingDesign(in: room, existing: designs, sync: sync))
+                        }
+                    }
+                    ForEach(designs, id: \.id) { d in
+                        Hairline()
+                        versionRow(d.locked ? d.name : Self.newLayoutName, versionDetail(d, guest: guest), isOn: design?.id == d.id) { pick(d) }
+                    }
+                }
+            }
+            .padding(Space.page)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .appSheet()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func versionDetail(_ d: Design, guest: String) -> String {
+        if !d.locked { return "The layout you’re working on" }
+        guard d.id == room.sharedDesignId, room.hasGuest else { return "Saved" }
+        if d.guestLikes { return "\(guest): looks good" }
+        return d.reactionNote == nil ? "Shared with \(guest)" : "\(guest) left a note"
+    }
+
+    private func versionRow(_ title: String, _ detail: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            showVersions = false
+        } label: {
+            HStack(spacing: Space.m) {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(title).textRole(.bodyStrong)
+                    Text(detail).textRole(.secondary)
+                }
+                Spacer()
+                if isOn { Image(systemName: "checkmark").font(.button).foregroundStyle(Color.accent).accessibilityHidden(true) }
+            }
+            .padding(.vertical, Space.m)
+            .frame(minHeight: Size.row + Space.l)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? [.isSelected] : [])
     }
 
     private func pick(_ d: Design?) {
@@ -295,11 +394,13 @@ struct RoomPlanView: View {
 
     private func planView(_ resolved: ResolvedDesign, glow: Double) -> some View {
         return FloorPlanView(
-            room: room, entries: resolved.entries, showGhosts: showHidden,
+            room: room, entries: resolved.entries, showGhosts: true,
             selectedId: selectedPiece, highlightId: highlight?.placementId, glow: glow,
             onSelect: { id in selectedPiece = id },
             onMovePiece: canEditDesign ? { id, x, z in move(id, x: x, z: z, yaw: nil, in: resolved) } : nil,
             movableIds: movableIds(resolved))
+            // Clear of the layout name and the Plan/3D switch, which sit on the card's top edge.
+            .padding(.top, Size.tapTarget)
             .card(padding: Space.l, radius: Radius.cardLarge)
     }
 
@@ -336,95 +437,147 @@ struct RoomPlanView: View {
         }
     }
 
-    /// A thing already in the room, selected: turn it, nudge it, or put it back where it is today.
-    private func itemBar(_ entry: PlanEntry, item: Item, resolved: ResolvedDesign) -> some View {
-        let moved = entry.style == .moved
-        return VStack(alignment: .leading, spacing: Space.m) {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Text(item.name).textRole(.bodyStrong)
-                Text("\(units.dims(item.widthCm, item.depthCm, item.heightCm)) · \(moved ? "moved in this plan" : "where it is now")")
-                    .textRole(.secondary)
-            }
-            AdaptiveStack(spacing: Space.s) {
-                Button { move(item.id, x: entry.xCm, z: entry.zCm, yaw: PlacementCheck.snapYaw(entry.yawDeg + 90), in: resolved) } label: {
-                    Label("Rotate 90°", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.app(.neutral, size: .compact, width: .hug))
-                if moved, let design {
-                    Button { DesignActions.clearPlacement(for: item, in: design, sync: sync) } label: {
-                        Label("Put it back", systemImage: "arrow.uturn.backward")
-                    }
-                    .buttonStyle(.app(.neutral, size: .compact, width: .hug))
-                    .accessibilityHint("Moves it back to where it is in the room today")
-                }
-                Spacer()
-            }
-            HStack(spacing: Space.s) {
-                Text("Move").textRole(.secondary)
-                nudge("arrow.left", "Move left") { move(item.id, x: entry.xCm - 10, z: entry.zCm, yaw: entry.yawDeg, in: resolved) }
-                nudge("arrow.up", "Move toward the back wall") { move(item.id, x: entry.xCm, z: entry.zCm - 10, yaw: entry.yawDeg, in: resolved) }
-                nudge("arrow.down", "Move toward the front") { move(item.id, x: entry.xCm, z: entry.zCm + 10, yaw: entry.yawDeg, in: resolved) }
-                nudge("arrow.right", "Move right") { move(item.id, x: entry.xCm + 10, z: entry.zCm, yaw: entry.yawDeg, in: resolved) }
-            }
-            HStack(spacing: Space.s) {
-                Text("Turn").textRole(.secondary)
-                nudge("arrow.counterclockwise", "Turn 15 degrees left") {
-                    move(item.id, x: entry.xCm, z: entry.zCm, yaw: PlacementCheck.snapYaw(entry.yawDeg - 15), in: resolved)
-                }
-                nudge("arrow.clockwise", "Turn 15 degrees right") {
-                    move(item.id, x: entry.xCm, z: entry.zCm, yaw: PlacementCheck.snapYaw(entry.yawDeg + 15), in: resolved)
-                }
-            }
-        }
-        .card(padding: Space.l, radius: Radius.tile)
+    // MARK: Selected piece
+
+    /// What's selected and can be changed: a piece placed in this layout, or an object in the room.
+    private enum Selected {
+        case piece(PlanEntry, DesignPlacement, CatalogPiece)
+        case item(PlanEntry, Item)
     }
 
-    private func pieceBar(_ entry: PlanEntry, placement: DesignPlacement, piece: CatalogPiece) -> some View {
-        VStack(alignment: .leading, spacing: Space.m) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text(piece.name).textRole(.bodyStrong)
-                    Text("\(units.dims(piece.w, piece.d, piece.h)) · turned \(Int(placement.yawDeg))°").textRole(.secondary)
-                    if let problem = entry.problem {
-                        Label(problem, systemImage: "exclamationmark.triangle").font(.detailStrong).foregroundStyle(Color.letGo)
+    private func selected(_ resolved: ResolvedDesign) -> Selected? {
+        guard canEditDesign, let id = selectedPiece else { return nil }
+        if let entry = resolved.entries.first(where: { $0.id == id && $0.style == .newPiece }),
+           let p = resolved.pieces.first(where: { $0.placement.id == id }) {
+            return .piece(entry, p.placement, p.piece)
+        }
+        if let entry = resolved.entries.first(where: { $0.id == id && $0.style != .newPiece && !$0.isGhost }),
+           let item = items.first(where: { $0.id == id }) {
+            return .item(entry, item)
+        }
+        return nil
+    }
+
+    /// The selected piece's actions, in a bar at the bottom (like "2 selected" on Sort). "Nudge"
+    /// swaps the actions for arrows and turns, for moving without dragging.
+    @ViewBuilder private func selectionBar(_ resolved: ResolvedDesign) -> some View {
+        if let s = selected(resolved) {
+            VStack(alignment: .leading, spacing: Space.m) {
+                HStack(spacing: Space.s) {
+                    Text(barName(s)).textRole(.bodyStrong).lineLimit(1)
+                    Text(barTag(s)).textRole(.secondary)
+                    Spacer(minLength: Space.s)
+                    Button("Done") { if nudging { nudging = false } else { selectedPiece = nil } }
+                        .font(.buttonCompact)
+                        .foregroundStyle(Color.accent)
+                        .frame(minHeight: Size.tapTarget)
+                        .buttonStyle(.plain)
+                }
+                if case .piece(let entry, _, _) = s, let problem = entry.problem {
+                    Label(problem, systemImage: "exclamationmark.triangle").font(.detailStrong).foregroundStyle(Color.danger)
+                }
+                HStack(alignment: .top, spacing: 0) {
+                    if nudging { nudgeButtons(s, resolved) } else { actionButtons(s, resolved) }
+                }
+            }
+            .card(padding: Space.l)
+            .padding(.horizontal, Space.m)
+            .padding(.bottom, Space.s)
+        }
+    }
+
+    private func barName(_ s: Selected) -> String {
+        switch s {
+        case .piece(_, _, let piece): piece.name
+        case .item(_, let item): item.name
+        }
+    }
+
+    private func barTag(_ s: Selected) -> String {
+        switch s {
+        case .piece: "New"
+        case .item(let entry, _): entry.style == .moved ? "Moved" : ""
+        }
+    }
+
+    @ViewBuilder private func actionButtons(_ s: Selected, _ resolved: ResolvedDesign) -> some View {
+        switch s {
+        case .piece(_, let placement, let piece):
+            barAction("Rotate", "arrow.clockwise") { DesignActions.rotate(placement, by: 90, piece: piece, room: room, sync: sync) }
+            barAction("Nudge", "arrow.up.and.down.and.arrow.left.and.right") { nudging = true }
+            if !DeviceCapabilities.isSimulator {
+                // See this piece at its real size in the room, through the camera.
+                barAction("View in AR", "arkit") {
+                    arInitialPiece = piece
+                    if fullScreen {
+                        fullScreen = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showAR = true }
                     } else {
-                        Label(room.measured ? "Fits the floor space" : "Estimate · measure to check fit",
-                              systemImage: room.measured ? "checkmark" : "ruler")
-                            .font(.detailStrong).foregroundStyle(room.measured ? Color.keep : Color.textSecondary)
+                        showAR = true
                     }
                 }
-                Spacer()
             }
-            AdaptiveStack(spacing: Space.s) {
-                Button { DesignActions.rotate(placement, by: 90, piece: piece, room: room, sync: sync) } label: { Label("Rotate 90°", systemImage: "arrow.clockwise") }
-                    .buttonStyle(.app(.neutral, size: .compact, width: .hug))
-                Button("Details") { detailPiece = piece }
-                    .buttonStyle(.app(.neutral, size: .compact, width: .hug))
-                Spacer()
-                IconButton(symbol: "trash", label: "Remove \(piece.name)", role: .destructive, filled: true) {
-                    DesignActions.remove(placement, sync: sync)
-                    selectedPiece = nil
-                }
+            barAction("Remove", "trash", tone: .brick) {
+                DesignActions.remove(placement, sync: sync)
+                selectedPiece = nil
             }
-            // Moving without dragging (VoiceOver, Switch Control, or just precision).
-            HStack(spacing: Space.s) {
-                Text("Move").textRole(.secondary)
-                nudge("arrow.left", "Move left") { DesignActions.move(placement, x: placement.xCm - 10, z: placement.zCm, sync: sync) }
-                nudge("arrow.up", "Move toward the back wall") { DesignActions.move(placement, x: placement.xCm, z: placement.zCm - 10, sync: sync) }
-                nudge("arrow.down", "Move toward the front") { DesignActions.move(placement, x: placement.xCm, z: placement.zCm + 10, sync: sync) }
-                nudge("arrow.right", "Move right") { DesignActions.move(placement, x: placement.xCm + 10, z: placement.zCm, sync: sync) }
+        case .item(let entry, let item):
+            barAction("Rotate", "arrow.clockwise") {
+                move(item.id, x: entry.xCm, z: entry.zCm, yaw: PlacementCheck.snapYaw(entry.yawDeg + 90), in: resolved)
             }
-            HStack(spacing: Space.s) {
-                Text("Turn").textRole(.secondary)
-                nudge("arrow.counterclockwise", "Turn 15 degrees left") { DesignActions.rotate(placement, by: -15, piece: piece, room: room, sync: sync) }
-                nudge("arrow.clockwise", "Turn 15 degrees right") { DesignActions.rotate(placement, by: 15, piece: piece, room: room, sync: sync) }
+            barAction("Nudge", "arrow.up.and.down.and.arrow.left.and.right") { nudging = true }
+            barAction("Put back", "arrow.uturn.backward") {
+                if let design { DesignActions.clearPlacement(for: item, in: design, sync: sync) }
             }
+            .disabled(entry.style != .moved || design == nil)
+            .opacity(entry.style == .moved && design != nil ? 1 : Opacity.disabled)
         }
-        .card(padding: Space.l, radius: Radius.tile)
     }
 
-    private func nudge(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        IconButton(symbol: symbol, label: label, filled: true, action: action)
+    @ViewBuilder private func nudgeButtons(_ s: Selected, _ resolved: ResolvedDesign) -> some View {
+        switch s {
+        case .piece(_, let placement, let piece):
+            barAction("", "arrow.left", label: "Move left") { DesignActions.move(placement, x: placement.xCm - 10, z: placement.zCm, sync: sync) }
+            barAction("", "arrow.up", label: "Move toward the back wall") { DesignActions.move(placement, x: placement.xCm, z: placement.zCm - 10, sync: sync) }
+            barAction("", "arrow.down", label: "Move toward the front") { DesignActions.move(placement, x: placement.xCm, z: placement.zCm + 10, sync: sync) }
+            barAction("", "arrow.right", label: "Move right") { DesignActions.move(placement, x: placement.xCm + 10, z: placement.zCm, sync: sync) }
+            barAction("", "arrow.counterclockwise", label: "Turn 15 degrees left") { DesignActions.rotate(placement, by: -15, piece: piece, room: room, sync: sync) }
+            barAction("", "arrow.clockwise", label: "Turn 15 degrees right") { DesignActions.rotate(placement, by: 15, piece: piece, room: room, sync: sync) }
+        case .item(let entry, let item):
+            barAction("", "arrow.left", label: "Move left") { move(item.id, x: entry.xCm - 10, z: entry.zCm, yaw: entry.yawDeg, in: resolved) }
+            barAction("", "arrow.up", label: "Move toward the back wall") { move(item.id, x: entry.xCm, z: entry.zCm - 10, yaw: entry.yawDeg, in: resolved) }
+            barAction("", "arrow.down", label: "Move toward the front") { move(item.id, x: entry.xCm, z: entry.zCm + 10, yaw: entry.yawDeg, in: resolved) }
+            barAction("", "arrow.right", label: "Move right") { move(item.id, x: entry.xCm + 10, z: entry.zCm, yaw: entry.yawDeg, in: resolved) }
+            barAction("", "arrow.counterclockwise", label: "Turn 15 degrees left") {
+                move(item.id, x: entry.xCm, z: entry.zCm, yaw: PlacementCheck.snapYaw(entry.yawDeg - 15), in: resolved)
+            }
+            barAction("", "arrow.clockwise", label: "Turn 15 degrees right") {
+                move(item.id, x: entry.xCm, z: entry.zCm, yaw: PlacementCheck.snapYaw(entry.yawDeg + 15), in: resolved)
+            }
+        }
+    }
+
+    /// A round icon with its name under it, the same as the decisions in Sort's "selected" bar.
+    private func barAction(_ title: String, _ symbol: String, tone: Tone? = nil, label: String? = nil,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: Space.xs) {
+                Image(systemName: symbol)
+                    .font(.button)
+                    .dynamicTypeSize(...Size.iconTypeLimit)
+                    .foregroundStyle(tone?.icon ?? Color.textPrimary)
+                    .frame(width: Size.tapTarget, height: Size.tapTarget)
+                    .background(tone?.tint ?? Color.surfaceMuted, in: Circle())
+                    .accessibilityHidden(true)
+                if !title.isEmpty {
+                    Text(title).font(.badge).foregroundStyle(Color.textPrimary).lineLimit(1).minimumScaleFactor(0.75)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label ?? title)
     }
 
     @ViewBuilder private func notes(_ resolved: ResolvedDesign) -> some View {
@@ -432,13 +585,6 @@ struct RoomPlanView: View {
         if bad > 0 {
             NoteBar(text: "\(bad) placement\(bad == 1 ? " needs" : "s need") a look: something changed underneath.",
                     symbol: "exclamationmark.triangle", tone: .warning)
-        }
-        if let summary = DesignResolver.hiddenSummary(resolved.leaving) {
-            NoteBar(text: summary, symbol: "eye.slash") {
-                // The plan redraws at once (no "items leaving" animation), with or without Reduce Motion.
-                Button(showHidden ? "Hide them" : "Show them") { withMotion(reduceMotion: reduceMotion) { showHidden.toggle() } }
-                    .frame(minHeight: Size.tapTarget)
-            }
         }
         if let design, isHost {
             ForEach(resolved.conflicts) { item in
@@ -457,50 +603,127 @@ struct RoomPlanView: View {
     /// What the guest reacts to: the shared version, else the one on screen.
     private var reactionTarget: Design? { sharedDesign ?? design }
 
-    @ViewBuilder private var reaction: some View {
-        if isHost {
-            if let target = sharedDesign ?? designs.first(where: { $0.guestLikes || $0.reactionNote != nil }),
-               target.guestLikes || target.reactionNote != nil {
-                let guest = room.name(of: .guest)
-                NoteBar(text: target.guestLikes ? "\(guest): looks good" : "\(guest): one thing — “\(target.reactionNote ?? "")”")
-            }
-        } else if let target = reactionTarget, !session.previewAsGuest || !room.guestHasJoined {
-            HStack(spacing: Space.s) {
+    /// The owner's side: what was shared, and the other person's answer once there is one.
+    @ViewBuilder private var sharedBar: some View {
+        if isHost, room.hasGuest, let shared = sharedDesign {
+            let guest = room.name(of: .guest)
+            NoteBar(text: shared.guestLikes ? "\(guest): looks good"
+                    : shared.reactionNote.map { "\(guest): one thing — “\($0)”" } ?? "“\(shared.name)” shared with \(guest). Waiting for a reply.",
+                    symbol: "paperplane")
+        }
+    }
+
+    /// The other person's side: the layout shared with them, and their two answers.
+    @ViewBuilder private var guestReaction: some View {
+        if !isHost, let target = reactionTarget, !session.previewAsGuest || !room.guestHasJoined {
+            VStack(alignment: .leading, spacing: Space.m) {
+                if target.id == sharedDesign?.id {
+                    Text("\(room.name(of: .host)) shared “\(target.name)” with you.").textRole(.secondary)
+                }
                 Button { sync.setReaction(target, ok: true, note: nil, as: context.realRole) } label: {
                     Label("Looks good", systemImage: "checkmark")
                 }
-                .buttonStyle(.app(target.likes(context.realRole) ? .primary : .neutral, size: .compact, width: .hug))
+                .buttonStyle(.app(target.likes(context.realRole) ? .primary : .neutral))
                 .accessibilityAddTraits(target.likes(context.realRole) ? .isSelected : [])
                 Button { showReactNote = true } label: { Label("One thing…", systemImage: "text.bubble") }
-                    .buttonStyle(.app(target.reactionNote != nil ? .primary : .neutral, size: .compact, width: .hug))
-            }
-            if target.id == sharedDesign?.id {
-                Text("\(room.name(of: .host)) shared \(target.name) with you.").textRole(.hint)
+                    .buttonStyle(.app(target.reactionNote != nil ? .primary : .neutral))
             }
         }
     }
 
     // MARK: Guest list
 
-    private func pieceList(_ resolved: ResolvedDesign) -> some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            SectionLabel(design == nil ? "As it is now" : "In this version")
-            if resolved.pieces.isEmpty {
-                Text("Nothing added.").textRole(.secondary)
-            } else {
-                ForEach(resolved.pieces, id: \.placement.id) { entry in
-                    HStack {
-                        Text(entry.piece.name)
-                        Spacer()
-                        Text(units.dims(entry.piece.w, entry.piece.d, entry.piece.h))
-                            .foregroundStyle(Color.textSecondary)
-                    }
-                    .padding(.vertical, Space.s)
-                    .accessibilityElement(children: .combine)
-                    Hairline()
+    /// Everything in the layout, like Sort's list: tap a row to select that piece on the plan.
+    /// Objects that are leaving the room come last, greyed, with their Sort decision.
+    private func pieceRows(_ resolved: ResolvedDesign) -> some View {
+        let staying = resolved.entries.filter { !$0.isGhost }
+        let all = staying + resolved.entries.filter { $0.isGhost }
+        return VStack(alignment: .leading, spacing: Space.s) {
+            HStack(spacing: Space.m) {
+                // The layout whose furniture is listed here; tapping it chooses another.
+                versionCapsule
+                Spacer()
+                if isHost && !(design?.locked ?? false) {
+                    Button { showCatalogue = true } label: { Label("Add furniture", systemImage: "plus") }
+                        .font(.buttonCompact)
+                        .foregroundStyle(Color.accent)
+                        .frame(minHeight: Size.tapTarget)
+                        .buttonStyle(.plain)
                 }
             }
+            if !all.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(all.enumerated()), id: \.element.id) { i, entry in
+                        if i > 0 { Hairline(inset: Space.l) }
+                        entryRow(entry, resolved)
+                    }
+                }
+                .card(padding: 0)
+            }
         }
+    }
+
+    private func entryRow(_ entry: PlanEntry, _ resolved: ResolvedDesign) -> some View {
+        let item = items.first { $0.id == entry.id }
+        let piece = resolved.pieces.first { $0.placement.id == entry.id }?.piece
+        return Button {
+            selectedPiece = selectedPiece == entry.id ? nil : entry.id
+            if selectedPiece != nil { scrollRequest += 1 }
+        } label: {
+            HStack(spacing: Space.m) {
+                if let item {
+                    ItemThumb(item: item)
+                } else if let piece {
+                    PieceImage(piece: piece, room: room)
+                        .frame(width: Size.thumbnail, height: Size.thumbnail)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous))
+                }
+                Text(entry.name).textRole(.bodyStrong).multilineTextAlignment(.leading)
+                Spacer(minLength: Space.s)
+                if entry.isGhost, let item, room.leaves(item) {
+                    StatusTag(item: item, room: room, me: context.me)
+                } else if entry.style == .newPiece {
+                    AppTag(kind: .tone(.sage), text: "New")
+                } else if entry.style == .moved {
+                    AppTag(kind: .neutral, text: "Moved")
+                }
+            }
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.m)
+            .frame(minHeight: Size.row)
+            .background(entry.id == selectedPiece ? Tone.sage.fill.opacity(0.45) : Color.clear)
+            .opacity(entry.isGhost ? 0.55 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(entry.isGhost)
+        .accessibilityLabel(entry.spokenName)
+        .accessibilityAddTraits(entry.id == selectedPiece ? [.isSelected] : [])
+    }
+
+    // MARK: Adding furniture
+
+    /// The catalogue, behind "Add furniture". Tapping a piece adds it and closes the sheet.
+    private func catalogueSheet(_ resolved: ResolvedDesign) -> some View {
+        ScrollView {
+            catalogue(resolved) { piece in
+                showCatalogue = false
+                place(piece)
+            }
+            .padding(Space.page)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .appSheet()
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .sheet(isPresented: $showCatalogueCredits) { FurnitureCreditsView() }
+        .sheet(isPresented: $showFilter) { filterSheet(resolved) }
+    }
+
+    /// Closes the catalogue, then opens something else once it has gone.
+    private func afterCatalogue(_ action: @escaping () -> Void) {
+        showCatalogue = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: action)
     }
 
     // MARK: Catalogue
@@ -532,7 +755,15 @@ struct RoomPlanView: View {
                 return words.allSatisfy { text.contains($0) }
             }
         }
-        switch shownCategory {
+        guard !filterTypes.isEmpty else { return choices(for: shownCategory) }
+        // Several types chosen: each one's pieces, in the order the types are listed, without repeats.
+        var seen = Set<String>()
+        return categoryTabs.map(\.value).filter { filterTypes.contains($0) }.flatMap { choices(for: $0) }
+            .filter { seen.insert($0.id).inserted }
+    }
+
+    private func choices(for shown: CatalogPiece.Category) -> [CatalogPiece] {
+        switch shown {
         case .existing:
             return items.filter { !room.leaves($0) && !$0.category.isFlat }.map(Catalogue.existing)
         case .custom:
@@ -545,7 +776,7 @@ struct RoomPlanView: View {
             return Catalogue.pieces.filter { kinds.contains($0.category) }
                 .sorted { (kinds.firstIndex(of: $0.category) ?? 0) < (kinds.firstIndex(of: $1.category) ?? 0) }
         default:
-            return Catalogue.pieces.filter { $0.category == shownCategory }
+            return Catalogue.pieces.filter { $0.category == shown }
         }
     }
 
@@ -558,18 +789,129 @@ struct RoomPlanView: View {
         return free.fits(w: piece.w, d: piece.d, h: piece.h)
     }
 
-    private func catalogue(_ resolved: ResolvedDesign, onPlace: @escaping (CatalogPiece) -> Void) -> some View {
-        let all = catalogueChoices
-        // Copies of things already here and your own pieces are always offered; furniture is
-        // offered only when it fits.
-        let checksFit = searching || (shownCategory != .existing && shownCategory != .custom)
+    // MARK: Filtering the catalogue
+
+    private var styleOptions: [String] { Array(Set(Catalogue.pieces.map(\.style).filter { !$0.isEmpty })).sorted() }
+    private var brandOptions: [String] { Array(Set(Catalogue.pieces.compactMap(\.brand))).sorted() }
+    /// Filters chosen on purpose (the suggested furniture shown at first isn't one).
+    private var filterCount: Int { filterTypes.count + filterStyles.count + filterBrands.count + (fitsOnly ? 1 : 0) }
+
+    private func title(of c: CatalogPiece.Category) -> String { categoryTabs.first { $0.value == c }?.title ?? c.label }
+
+    /// The pieces to show, each with whether it fits in the room right now. Pieces that don't fit
+    /// stay in the list, greyed, unless "Only what fits this room" is on.
+    private func cataloguePieces(_ resolved: ResolvedDesign) -> [(piece: CatalogPiece, fits: Bool)] {
+        let all = catalogueChoices.filter { p in
+            (filterStyles.isEmpty || filterStyles.contains(p.style))
+                && (filterBrands.isEmpty || (p.brand.map { filterBrands.contains($0) } ?? false))
+        }
+        // Copies of things already here and your own pieces always fit: they're already yours.
+        let checksFit = true
         let floor = FreeFloor(room: room, obstacles: resolved.entries.filter { !$0.isGhost && !$0.isFlat }.map(\.footprint))
-        let inRoom = checksFit ? all.filter { $0.source != .catalogue || fitsRoom($0, in: resolved, floor: floor) } : all
-        let shown = inRoom
-        let hidden = all.count - shown.count
+        let rows = all.map { p in
+            (piece: p, fits: !checksFit || p.source != .catalogue || fitsRoom(p, in: resolved, floor: floor))
+        }
+        return fitsOnly ? rows.filter { $0.fits } : rows
+    }
+
+    /// "Filter 2", then each filter in use as a pill that removes it, then how many pieces match.
+    private func filterRow(count: Int) -> some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            FlowLayout(spacing: Space.s) {
+                Button { showFilter = true } label: {
+                    Label(filterCount > 0 ? "Filter \(filterCount)" : "Filter", systemImage: "line.3.horizontal.decrease")
+                }
+                .buttonStyle(.app(.neutral, size: .compact, width: .hug))
+                ForEach(categoryTabs.map(\.value).filter { filterTypes.contains($0) }, id: \.self) { type in
+                    removablePill(title(of: type)) { filterTypes.remove(type) }
+                }
+                ForEach(filterStyles.sorted(), id: \.self) { s in removablePill(s) { filterStyles.remove(s) } }
+                ForEach(filterBrands.sorted(), id: \.self) { b in removablePill(b) { filterBrands.remove(b) } }
+                if fitsOnly { removablePill("Fits this room") { fitsOnly = false } }
+            }
+            Text("\(count) \(count == 1 ? "piece" : "pieces")").textRole(.secondary)
+        }
+    }
+
+    private func removablePill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Space.xs) {
+                Text(title)
+                Image(systemName: "xmark").font(.badge).accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(AppChipStyle(isSelected: false))
+        .accessibilityLabel("Remove filter: \(title)")
+    }
+
+    /// Every filter in one sheet: pills choose in place, and the button says how many pieces match.
+    private func filterSheet(_ resolved: ResolvedDesign) -> some View {
+        let count = cataloguePieces(resolved).count
+        return ScrollView {
+            VStack(alignment: .leading, spacing: Space.xl) {
+                HStack {
+                    Text("Filter").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if filterCount > 0 {
+                        Button("Clear all") {
+                            filterTypes = []
+                            filterStyles = []
+                            filterBrands = []
+                            fitsOnly = false
+                        }
+                        .font(.buttonCompact)
+                        .foregroundStyle(Color.accent)
+                        .frame(minHeight: Size.tapTarget)
+                        .buttonStyle(.plain)
+                    }
+                }
+                filterGroup("Type") {
+                    ForEach(categoryTabs) { option in
+                        AppChip(title: option.title, isSelected: filterTypes.contains(option.value)) {
+                            if filterTypes.contains(option.value) { filterTypes.remove(option.value) } else { filterTypes.insert(option.value) }
+                        }
+                    }
+                }
+                filterGroup("Style") {
+                    ForEach(styleOptions, id: \.self) { style in
+                        AppChip(title: style, isSelected: filterStyles.contains(style)) {
+                            if filterStyles.contains(style) { filterStyles.remove(style) } else { filterStyles.insert(style) }
+                        }
+                    }
+                }
+                if brandOptions.count > 1 {
+                    filterGroup("Brand") {
+                        ForEach(brandOptions, id: \.self) { brand in
+                            AppChip(title: brand, isSelected: filterBrands.contains(brand)) {
+                                if filterBrands.contains(brand) { filterBrands.remove(brand) } else { filterBrands.insert(brand) }
+                            }
+                        }
+                    }
+                }
+                ToggleRow(title: "Only what fits this room", isOn: $fitsOnly)
+                Button("Show \(count) \(count == 1 ? "piece" : "pieces")") { showFilter = false }
+                    .buttonStyle(.app(.primary))
+            }
+            .padding(Space.page)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .appSheet()
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func filterGroup<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            SectionLabel(title)
+            FlowLayout(spacing: Space.s) { content() }
+        }
+    }
+
+    private func catalogue(_ resolved: ResolvedDesign, onPlace: @escaping (CatalogPiece) -> Void) -> some View {
+        let rows = cataloguePieces(resolved)
 
         return VStack(alignment: .leading, spacing: Space.m) {
-            Text("Add furniture").font(.cardTitle).accessibilityAddTraits(.isHeader)
+            Text("Add furniture").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
             TextField("Search furniture", text: $search,
                       prompt: Text("Search, like “desk” or “lamp”").foregroundStyle(Color.textSecondary))
                 .textFieldStyle(.app)
@@ -586,48 +928,45 @@ struct RoomPlanView: View {
                     }
                 }
                 .accessibilityLabel("Search furniture")
-            if searching {
-                Text("Searching all furniture.").textRole(.secondary)
-            } else {
-                ChipPicker(options: categoryTabs, selection: Binding(get: { shownCategory }, set: { category = $0 }),
-                           accessibilityLabel: "Furniture categories")
-            }
+            filterRow(count: rows.count)
 
-            if shownCategory == .custom && !searching {
-                Button { showCustom = true } label: { Label("Add a piece by its size", systemImage: "plus") }
+            if filterTypes.contains(.custom) && !searching {
+                Button { afterCatalogue { showCustom = true } } label: { Label("Add a piece by its size", systemImage: "plus") }
                     .buttonStyle(.app(.primary, size: .compact))
             }
-            if shownCategory == .existing && !searching {
+            if filterTypes == [.existing] && !searching {
                 Text(room.sortEnabled ? "Objects that are staying. They’re already in the plan; place a copy to try it somewhere else."
                                       : "Objects already in the room. They’re in the plan; place a copy to try it somewhere else.")
                     .textRole(.hint)
             }
 
-            if shown.isEmpty {
-                Text(emptyCatalogueText(allCount: all.count)).textRole(.secondary)
+            if rows.isEmpty {
+                Text(emptyCatalogueText(allCount: rows.count)).textRole(.secondary)
             } else {
-                if hidden > 0 {
-                    Text("\(hidden) \(hidden == 1 ? "piece doesn’t" : "pieces don’t") fit anywhere in the room right now, around the furniture that’s staying, so \(hidden == 1 ? "it’s" : "they’re") hidden. Move or remove something to make space.")
-                        .textRole(.hint)
-                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: Space.m)], spacing: Space.m) {
-                    ForEach(shown) { piece in
-                        PieceCard(piece: piece, units: units,
-                                  room: room, onDetails: { detailPiece = piece }) { onPlace(piece) }
+                    ForEach(rows, id: \.piece.id) { row in
+                        PieceCard(piece: row.piece, units: units, room: room, fits: row.fits,
+                                  onDetails: { afterCatalogue { detailPiece = row.piece } }) { onPlace(row.piece) }
                     }
                 }
             }
-            Button { showCredits = true } label: { Label("Furniture credits", systemImage: "info.circle") }
-                .buttonStyle(.app(.primary, size: .compact))
+            Button { showCatalogueCredits = true } label: {
+                HStack {
+                    Text("Furniture credits").textRole(.body)
+                    Spacer()
+                    RowChevron()
+                }
+                .frame(minHeight: Size.row)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
-        .padding(.top, Space.s)
     }
 
     private func emptyCatalogueText(allCount: Int) -> String {
         if searching && allCount == 0 { return "No furniture matches “\(search.trimmed)”." }
-        if shownCategory == .custom && !searching { return "Nothing of your own yet." }
-        if allCount == 0 { return "Nothing here yet." }
-        return "Nothing here fits in the room right now. Try another tab, or move or remove something to make space."
+        if filterTypes == [.custom] && !searching { return "Nothing of your own yet." }
+        return filterCount > 0 ? "Nothing matches these filters." : "Nothing here yet."
     }
 
     /// The live AR view, showing this plan version. Moves made there save to the plan.
@@ -647,9 +986,13 @@ struct RoomPlanView: View {
             return ARMarker(id: e.id, kind: kind, name: e.name, x: e.xCm, z: e.zCm, yaw: e.yawDeg,
                             w: e.widthCm, d: e.depthCm, h: e.heightCm ?? 75)
         }
+        // Opened for one piece ("View in AR"): only that piece is offered and shown, so the room
+        // isn't filled with the rest of the layout.
+        let solo = arInitialPiece
         return ARRoomView(
-            room: room, choices: arChoices, initialPiece: arInitialPiece ?? selected,
-            plan: plan, markers: markers, canEdit: canEditDesign,
+            room: room, choices: solo.map { [$0] } ?? arChoices, initialPiece: arInitialPiece ?? selected,
+            plan: solo.map { only in plan.filter { $0.piece.id == only.id } } ?? plan,
+            markers: solo == nil ? markers : [], canEdit: canEditDesign,
             onMove: { id, x, z, yaw in
                 guard let p = resolved.pieces.first(where: { $0.placement.id == id }) else { return }
                 // Same rules as dragging in the plan: inside the walls, square to 15°.
@@ -688,7 +1031,6 @@ struct RoomPlanView: View {
         selectedPiece = placement.id
         let added = JustPlaced(placementId: placement.id, name: piece.name, fits: fits)
         highlight = added
-        justPlaced = added
         scrollRequest += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { if highlight?.id == added.id { highlight = nil } }
     }
@@ -702,13 +1044,15 @@ private struct PieceCard: View {
     let piece: CatalogPiece
     let units: UnitSystem
     let room: Room
+    /// False when there's no free floor for it right now: shown greyed, and it can't be added.
+    var fits = true
     /// The piece's details: a big picture, 3D, and "Add to the plan".
     var onDetails: () -> Void
     var onPlace: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Button(action: onDetails) {
+            Button(action: onPlace) {
                 VStack(alignment: .leading, spacing: Space.s) {
                     ZStack(alignment: .topLeading) {
                         PieceImage(piece: piece, room: room)
@@ -724,18 +1068,18 @@ private struct PieceCard: View {
                     } else {
                         Text(piece.style).font(.detail).foregroundStyle(Color.textSecondary)
                     }
+                    if !fits { AppTag(kind: .neutral, text: "Doesn’t fit") }
                 }
+                .opacity(fits ? 1 : 0.5)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
+            .disabled(!fits)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(piece.name), \(units.dims(piece.w, piece.d, piece.h))")
-            .accessibilityHint("Shows it bigger, in 3D")
+            .accessibilityHint("Adds it to the layout")
             .accessibilityAddTraits(.isButton)
             Spacer(minLength: 0)
-            Button(action: onPlace) { Label("Add", systemImage: "plus") }
-                .buttonStyle(.app(.primary, size: .compact))
-                .accessibilityLabel("Add \(piece.name) to the plan")
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .card(padding: Space.m, radius: Radius.tile)
@@ -804,10 +1148,6 @@ private struct PieceDetailSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.l) {
-                    if piece.model != nil {
-                        ChipPicker(options: [.init(value: Mode.picture, title: "Picture"), .init(value: Mode.threeD, title: "Turn it around in 3D")],
-                                   selection: $mode)
-                    }
                     Group {
                         if mode == .threeD, let scene {
                             SceneView(scene: scene, options: [.allowsCameraControl, .autoenablesDefaultLighting])
@@ -821,6 +1161,12 @@ private struct PieceDetailSheet: View {
                     .aspectRatio(1, contentMode: .fit)
                     .background(Color(red: 0.95, green: 0.94, blue: 0.92))
                     .clipShape(RoundedRectangle(cornerRadius: Radius.card))
+                    .overlay(alignment: .topTrailing) {
+                        if piece.model != nil {
+                            PictureSwitch(options: [(Mode.picture, "Photo"), (Mode.threeD, "3D")], selection: $mode)
+                                .padding(Space.s)
+                        }
+                    }
                     if mode == .threeD {
                         Text("Drag to turn it around; pinch to zoom.").textRole(.hint)
                     } else if piece.model != nil && !PieceImages.shared.isProductPhoto(piece) {
@@ -849,17 +1195,17 @@ private struct PieceDetailSheet: View {
                         .frame(minHeight: Size.tapTarget)
                     }
                     if canPlace {
-                        Button { onPlace() } label: { Label("Add to the plan", systemImage: "plus") }
+                        Button { onPlace() } label: { Label("Add to the layout", systemImage: "plus") }
                             .buttonStyle(.app)
                     }
                     if !DeviceCapabilities.isSimulator {
-                        Button(action: onViewInRoom) { Label("View in your room", systemImage: "arkit") }
+                        Button(action: onViewInRoom) { Label("View in AR", systemImage: "arkit") }
                             .buttonStyle(.app(canPlace ? .neutral : .primary))
                             .accessibilityHint("Opens the camera and shows the \(piece.name.lowercased()) at its real size")
                     }
                     if let credit = piece.credit {
                         Button { showCredits = true } label: {
-                            Text("3D model: \(credit.source) · \(credit.license)")
+                            Text("3D model: \(credit.source), \(credit.license)")
                                 .font(.detail)
                                 .foregroundStyle(Color.textSecondary)
                                 .underline()
@@ -942,7 +1288,7 @@ private struct PlanPreviewSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.l) {
-                    Text("\(room.futureUse.isEmpty ? "Proposed layout" : room.futureUse) · \(resolved.pieces.count) piece\(resolved.pieces.count == 1 ? "" : "s")")
+                    Text("\(room.futureUse.isEmpty ? "Proposed layout" : room.futureUse), \(resolved.pieces.count) piece\(resolved.pieces.count == 1 ? "" : "s")")
                         .foregroundStyle(Color.textSecondary)
                     FloorPlanView(room: room, entries: resolved.entries)
                         .card(padding: Space.m, radius: Radius.cardLarge)
@@ -1012,5 +1358,120 @@ private struct ReactNoteSheet: View {
             .onAppear { text = initial }
         }
         .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Layout controls
+
+/// A two-sided switch that sits on the picture it changes ("Plan | 3D"). The selected side is
+/// solid sage, as on the Sort tab.
+struct PictureSwitch<Value: Hashable>: View {
+    let options: [(Value, String)]
+    @Binding var selection: Value
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.0) { option in
+                let isOn = option.0 == selection
+                Button { withAnimation { selection = option.0 } } label: {
+                    Text(option.1)
+                        .font(.detailStrong)
+                        .foregroundStyle(isOn ? Color.onAccent : Color.textPrimary)
+                        .padding(.horizontal, Space.m)
+                        .frame(minHeight: Size.tapTarget - Space.s)
+                        .background(isOn ? Color.accent : Color.clear, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? [.isSelected] : [])
+            }
+        }
+        .padding(Space.xs / 2)
+        .background(Color.surface, in: Capsule())
+        .elevation(.card)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Show")
+    }
+}
+
+/// "Save": names the layout on screen and keeps it as a version.
+private struct SaveVersionSheet: View {
+    let suggested: String
+    var onSave: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xl) {
+            Text("Save this layout").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: Space.s) {
+                SectionLabel("Name")
+                TextField("", text: $name)
+                    .textFieldStyle(.app)
+                    .submitLabel(.done)
+                    .focused($focused)
+                    .onSubmit(save)
+                    .accessibilityLabel("Name")
+            }
+            Button("Save", action: save)
+                .buttonStyle(.app(.primary))
+                .disabled(trimmed.isEmpty)
+            Spacer(minLength: 0)
+        }
+        .padding(Space.page)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appSheet()
+        // Tall enough that the keyboard doesn't cover Save.
+        .presentationDetents([.fraction(0.75)])
+        .onAppear {
+            name = suggested
+            focused = true
+        }
+    }
+
+    private func save() {
+        guard !trimmed.isEmpty else { return }
+        onSave(trimmed)
+        dismiss()
+    }
+}
+
+/// The paper plane: shares the layout on screen with the other person, who can then reply.
+private struct SharePlanSheet: View {
+    /// The other person's name; nil when nobody else is in the room yet.
+    let guest: String?
+    let layout: String
+    var onShare: () -> Void
+    var onInvite: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            if let guest {
+                Text("Share with \(guest)").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+                Text("\(guest) sees “\(layout)” as it is now and can reply.").textRole(.secondary)
+                Button("Share") {
+                    onShare()
+                    dismiss()
+                }
+                .buttonStyle(.app(.primary))
+            } else {
+                Text("Share this layout").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+                Text("Nobody else is in this room yet.").textRole(.secondary)
+                Button("Invite someone") {
+                    dismiss()
+                    onInvite()
+                }
+                .buttonStyle(.app(.primary))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(Space.page)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appSheet()
+        .presentationDetents([.height(260)])
     }
 }

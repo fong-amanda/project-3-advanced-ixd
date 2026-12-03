@@ -191,14 +191,14 @@ struct DetectionReviewSheet: View {
     /// belongs to someone else is changed from its own sheet (the chevron).
     private var ownerPicker: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Text("Tick the ones that are").textRole(.label)
+            Text("Select the ones that are").textRole(.label)
             FlowLayout(spacing: Space.s) {
                 ForEach(ownerChoices, id: \.owner) { choice in
                     let count = confirmed.filter { owner(of: $0) == choice.owner }.count
-                    AppChip(title: count > 0 ? "\(choice.title) · \(count)" : choice.title, isSelected: owner == choice.owner) {
+                    AppChip(title: count > 0 ? "\(choice.title) \(count)" : choice.title, isSelected: owner == choice.owner) {
                         owner = choice.owner
                     }
-                    .accessibilityLabel(count > 0 ? "\(choice.title), \(count) ticked" : choice.title)
+                    .accessibilityLabel(count > 0 ? "\(choice.title), \(count) selected" : choice.title)
                 }
             }
         }
@@ -324,7 +324,7 @@ struct DetectionReviewSheet: View {
 
     /// "Item 2 of 5, Bottle, ticked": the row and its pin, for VoiceOver.
     private func spokenLabel(_ s: DetectionSuggestion, _ i: Int) -> String {
-        let state = s.decision == .confirmed ? "ticked" : (hasName(s) ? "not ticked" : "not named yet")
+        let state = s.decision == .confirmed ? "selected" : (hasName(s) ? "not selected" : "not named yet")
         return "Item \(i + 1) of \(suggestions.count), \(displayName(s)), \(state)"
     }
 
@@ -348,7 +348,7 @@ struct DetectionReviewSheet: View {
 
     private var addButton: some View {
         Button(!ownerChosen ? "Choose whose these are"
-               : (confirmed.isEmpty ? "Tick objects to add them" : "Add \(confirmed.count) \(confirmed.count == 1 ? "object" : "objects")")) {
+               : (confirmed.isEmpty ? "Select objects to add them" : "Add \(confirmed.count) \(confirmed.count == 1 ? "object" : "objects")")) {
             var chosen = confirmed
             for i in chosen.indices { chosen[i].name = chosen[i].name.trimmingCharacters(in: .whitespaces) }
             chosen = chosen.filter { !$0.name.isEmpty }
@@ -392,7 +392,7 @@ struct DetectionReviewSheet: View {
             let count = suggestions.count
             UIAccessibility.post(notification: .announcement, argument: count == 0
                 ? "Nothing to suggest in this photo."
-                : "Found \(count) \(count == 1 ? "object" : "objects"). Tick the ones to add.")
+                : "Found \(count) \(count == 1 ? "object" : "objects"). Select the ones to add.")
         } catch let error as PhotoDetectionError {
             detectLog.error("[Detect] failed: \(error.recoverySuggestion ?? "", privacy: .public)")
             phase = .failed(error)

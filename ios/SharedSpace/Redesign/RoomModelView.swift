@@ -161,7 +161,7 @@ struct RoomModelView: View {
     private func movingBar(_ e: PlanEntry) -> some View {
         VStack(alignment: .leading, spacing: Space.xs) {
             Text(e.name).font(.bodyStrong).foregroundStyle(Color.textPrimary)
-            Text("\(room.unitSystem.dims(e.widthCm, e.depthCm, e.heightCm ?? 0)) · \(Int(e.yawDeg))°")
+            Text("\(room.unitSystem.dims(e.widthCm, e.depthCm, e.heightCm ?? 0)), \(Int(e.yawDeg))°")
                 .font(.detail).foregroundStyle(Color.textSecondary)
             if let problem = e.problem {
                 Label(problem, systemImage: "exclamationmark.triangle").font(.detailStrong).foregroundStyle(Color.danger)
@@ -508,7 +508,7 @@ private struct RoomScene {
             block.components.set(CollisionComponent(shapes: [.generateBox(size: size)]))
         } else if showsLeavingLabels {
             // Leaving: see-through and labelled with where it's going, never just tinted.
-            let tag = label("\(entry.name) · \(entry.statusText ?? "leaving")")
+            let tag = label("\(entry.name), \(entry.statusText ?? "leaving")")
             tag.position = [0, h / 2 + 0.18, 0]
             block.addChild(tag)
         }

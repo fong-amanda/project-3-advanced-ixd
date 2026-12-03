@@ -133,7 +133,7 @@ enum SortRules {
         if theirs > 0 {
             parts.append(me == .host && !room.hasGuest ? "\(theirs) not shared yet" : "\(theirs) waiting for \(room.name(of: me.other))")
         }
-        return parts.isEmpty ? "Everything’s decided" : parts.joined(separator: " · ")
+        return parts.isEmpty ? "Everything’s decided" : parts.joined(separator: ", ")
     }
 }
 

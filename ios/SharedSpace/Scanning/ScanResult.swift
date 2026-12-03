@@ -18,13 +18,17 @@ struct ScanResult {
         /// A picture of this thing, cut from the camera while scanning, so people can tell which
         /// table is which. nil when no camera frame showed it well.
         var photo: UIImage? = nil
+        /// Whose it is, when that was chosen while checking the scan (a room with two people's things).
+        var owner: Owner? = nil
     }
 
-    /// Something the scan missed, added by hand while checking the scan.
+    /// Something the scan missed, added from a photo of it while checking the scan.
     struct Added: Identifiable {
         let id = UUID()
         var name: String
         var category: ItemCategory
+        var photo: UIImage? = nil
+        var owner: Owner? = nil
     }
 
     var shape: RoomShape

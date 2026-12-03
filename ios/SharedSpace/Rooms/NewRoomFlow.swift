@@ -119,11 +119,15 @@ struct NewRoomFlow: View {
     /// A LiDAR scan already shows the room and found its furniture (with a picture of each), so
     /// the photo step is only for rooms that were drawn by hand.
     private var steps: [Step] {
-        [.goals, .people, .details, .size]
-            + (hasItems ? (captured == nil ? [.photos, .review] : [.review]) : [])
+        // What you want to do, then which room (and who you are), then whose things are in it.
+        [.goals, .details, .people, .size]
+            // After a scan there are no photo steps: its room and objects were checked in the scan.
+            + (hasItems && captured == nil ? [.photos, .review] : [])
             + [.confirm]
     }
     private var stepCount: Int { steps.count }
+    /// Goals, room, people, size, check the room, check the objects, review.
+    static let scanTrackSteps = 7
     private var current: Step { steps[min(step, steps.count - 1)] }
 
     private var heading: String {
@@ -232,7 +236,9 @@ struct NewRoomFlow: View {
             .captureConsent(isAgreed: { agreedToCapture }) { agreedToCapture = true }
             .sheet(isPresented: $showLeave) { leaveSheet }
             .fullScreenCover(isPresented: $showScan) {
-                ScanFlowView { result, room in
+                // Scanning is its own track: scan, check the room, check the objects, then Review.
+                ScanFlowView(ownerChoices: things == .both ? namedOwnerChoices : [],
+                             progress: (count: Self.scanTrackSteps, current: 4)) { result, room in
                     shape = result.shape
                     height = result.heightCm
                     measured = true
@@ -240,8 +246,13 @@ struct NewRoomFlow: View {
                     sizeChoiceOpen = false
                     sizeRoute = .hand   // back on the first screen, "Keep this scan" is the one picked
                     items.removeAll { $0.scanned != nil || $0.fromScanCheck }
-                    items += result.objects.map { Draft(name: $0.name, owner: defaultOwner, scanned: $0) }
-                    items += result.added.map { Draft(name: $0.name, owner: defaultOwner, category: $0.category, fromScanCheck: true) }
+                    items += result.objects.map { Draft(name: $0.name, owner: $0.owner ?? defaultOwner, scanned: $0) }
+                    items += result.added.map {
+                        Draft(name: $0.name, owner: $0.owner ?? defaultOwner, category: $0.category, fromScanCheck: true, image: $0.photo)
+                    }
+                    // Straight to Review: goals, room, people and size come before it.
+                    forward = true
+                    step = 4
                 }
             }
             .sheet(isPresented: Binding(get: { findIn != nil }, set: { if !$0 { findIn = nil; findNextPhoto() } })) {
@@ -275,12 +286,14 @@ struct NewRoomFlow: View {
     // MARK: Steps
 
     private var progress: some View {
-        ProgressSegments(count: stepCount, current: step)
+        // After a scan, Review is the seventh step: the two scan checks come before it.
+        ProgressSegments(count: captured != nil ? Self.scanTrackSteps : stepCount,
+                         current: captured != nil && current == .confirm ? Self.scanTrackSteps - 1 : step)
             .animation(reduceMotion ? nil : Motion.screen, value: step)
     }
 
-    /// Asked right after the goal, because the room being shared is the point. Nothing is sent
-    /// here: the invite is offered once the room exists and has its things in it.
+    /// Asked once the room and the person setting it up are named, so "their name" follows
+    /// "your name". Nothing is sent here: the invite is offered once the room exists.
     private var peopleStep: some View {
         VStack(alignment: .leading, spacing: Space.xl) {
             VStack(alignment: .leading, spacing: Space.s) {
@@ -304,8 +317,8 @@ struct NewRoomFlow: View {
 
     private var detailsStep: some View {
         VStack(alignment: .leading, spacing: Space.xxl) {
-            if askName { field("Your name", text: $myName, content: .givenName) }
             field("Room name", text: $roomName)
+            if askName { field("Your name", text: $myName, content: .givenName) }
             // Pills choose in place: one tap each, nothing opens. "Other" shows a field under them.
             // Each question sits in its own card.
             useChips("Now it’s a", options: Self.currentOptions, value: $currentUse, other: $otherCurrent,
@@ -357,7 +370,7 @@ struct NewRoomFlow: View {
                 VStack(alignment: .leading, spacing: Space.l) {
                     routeCard(.scan, title: captured == nil ? "Scan the room" : "Scan again", symbol: "viewfinder",
                               line: "Walk around with your iPhone. It builds a model of the room and finds what’s in it.",
-                              steps: ["Scan", "Check what it found", "Done"])
+                              steps: ["Scan", "Check the room", "Check the objects"])
                     routeCard(.hand, title: captured == nil ? "Enter the size by hand" : "Keep this scan",
                               symbol: captured == nil ? "ruler" : "checkmark.square",
                               line: captured == nil ? "Draw the room, then add photos to find what’s in it." : "Fix anything it got wrong.",
@@ -493,7 +506,7 @@ struct NewRoomFlow: View {
             }
             // The list's heading: how many, and the one way to add (a photo of an object, or by hand).
             HStack(spacing: Space.m) {
-                Text(items.isEmpty ? "Objects" : "Objects · \(items.count)")
+                Text(items.isEmpty ? "Objects" : "\(items.count) \(items.count == 1 ? "object" : "objects")")
                     .textRole(.label)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
@@ -559,11 +572,11 @@ struct NewRoomFlow: View {
         VStack(spacing: 0) {
             reviewRow("Goal", sortGoal && planGoal ? "Sort and plan" : (sortGoal ? "Sort objects" : "Plan the room"), .goals)
             Hairline(inset: Space.xl)
-            reviewRow("Things", thingsSummary, .people)
-            Hairline(inset: Space.xl)
             reviewRow("Room", roomName.trimmed, .details)
             Hairline(inset: Space.xl)
             reviewRow("Use", useSummary, .details)
+            Hairline(inset: Space.xl)
+            reviewRow("Things", thingsSummary, .people)
             Hairline(inset: Space.xl)
             reviewRow("Size", "\(units.roomLength(width)) × \(units.roomLength(length))", .size)
             if steps.contains(.photos) {
@@ -573,6 +586,16 @@ struct NewRoomFlow: View {
             if steps.contains(.review) {
                 Hairline(inset: Space.xl)
                 reviewRow("Objects", "\(items.count)", .review)
+            } else if captured != nil {
+                // Checked in the scan; shown here as a fact.
+                Hairline(inset: Space.xl)
+                HStack(spacing: Space.m) {
+                    Text("Objects").font(.bodyStrong).foregroundStyle(Color.textPrimary)
+                    Spacer()
+                    Text("\(items.count)").font(.detail).foregroundStyle(Color.textSecondary)
+                }
+                .padding(.horizontal, Space.xl)
+                .frame(minHeight: Size.row)
             }
         }
         .card(padding: 0)
@@ -719,9 +742,9 @@ struct NewRoomFlow: View {
             Group {
                 if sizeRoute == .scan {
                     // The privacy notice comes first, the first time.
-                    ConsentGatedButton { showScan = true } label: { Text("Continue") }
+                    ConsentGatedButton { showScan = true } label: { Text("Next: Scan the room") }
                 } else {
-                    Button("Continue") {
+                    Button(sizeRoute == nil ? "Continue" : "Next: Draw the room") {
                         measured = true
                         forward = true
                         withMotion(Motion.screen, reduceMotion: reduceMotion) { manualSize = true; sizeChoiceOpen = false }
@@ -852,7 +875,7 @@ struct NewRoomFlow: View {
         // Objects already found aren't looked for again.
         autoFound = !items.isEmpty
         // The steps this draft has (nothing is scanned in a draft), and where it was left.
-        let order: [Step] = [.goals, .people, .details, .size] + (draft.sortGoal ? [.photos, .review] : []) + [.confirm]
+        let order: [Step] = [.goals, .details, .people, .size] + (draft.sortGoal ? [.photos, .review] : []) + [.confirm]
         step = order.firstIndex(of: Step(rawValue: draft.step) ?? .goals) ?? 0
     }
 
@@ -860,7 +883,17 @@ struct NewRoomFlow: View {
 
     private var primaryTitle: String {
         if isLastStep { return "Create room" }
-        return current == .photos ? "Find objects" : "Continue"
+        if current == .photos { return "Find objects" }
+        // The button names the step it leads to, the same way on every step.
+        switch steps[min(step + 1, steps.count - 1)] {
+        case .goals: return "Continue"
+        case .details: return "Next: Name the room"
+        case .people: return "Next: Whose things"
+        case .size: return "Next: Room size"
+        case .photos: return "Next: Add photos"
+        case .review: return "Next: Check the objects"
+        case .confirm: return "Next: Review"
+        }
     }
 
     /// After one photo's sheet closes, the next photo's opens.
@@ -1004,7 +1037,7 @@ struct NewRoomFlow: View {
     /// Under an object's name: its size if it was scanned, and whose it is when that varies.
     private func detailLine(_ item: Draft) -> String? {
         let parts = [things == .both ? ownerText(item.owner) : nil, item.scanned.map { units.dims($0.w, $0.d, $0.h) }].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     /// The same choices with the other person's name on theirs ("Maya’s"), once it's known.

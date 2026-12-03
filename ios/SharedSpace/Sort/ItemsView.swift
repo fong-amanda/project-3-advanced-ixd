@@ -329,7 +329,7 @@ struct ItemsView: View {
             ], selection: $view, accessibilityLabel: "Items")
 
             AdaptiveStack {
-                Text("\(matching) of \(sets[view]?.count ?? 0)\(filter.isActive ? " · filtered" : "")")
+                Text("\(matching) of \(sets[view]?.count ?? 0)\(filter.isActive ? ", filtered" : "")")
                     .textRole(.secondary)
                 Spacer()
                 if canChoose && !selecting {
@@ -345,7 +345,7 @@ struct ItemsView: View {
                     .accessibilityLabel(expandAll ? "Collapse all items" : "Expand all items")
                 }
                 Button { showFilter = true } label: {
-                    Label(filter.isActive ? "Filter · on" : "Filter", systemImage: "line.3.horizontal.decrease")
+                    Label(filter.isActive ? "Filter on" : "Filter", systemImage: "line.3.horizontal.decrease")
                 }
                 .buttonStyle(.app(.primary, size: .compact, width: .hug))
                 .lineLimit(1)
@@ -1165,16 +1165,20 @@ struct SortView: View {
 
     private var pages: [Page] {
         var all: [Page] = photos.map { Page.photo($0) }
-        if photos.isEmpty || items.contains(where: { !isOnAPhoto($0) }) { all.append(.other) }
+        // Objects that aren't on any photo (scanned furniture) have no page of their own: they're
+        // in the 3D room, which lists every object.
         if context.canEditRoom && room.photoCount < Room.maxPhotos { all.append(.add) }
         return all
     }
 
     /// What the picture shows: the 3D room while the switch is on 3D, otherwise the swipe's page.
     private var current: Page {
-        if show3D && !items.isEmpty { return .model }
+        if (show3D || only3D) && !items.isEmpty { return .model }
         return pages.contains(page) ? page : (pages.first ?? .other)
     }
+    /// A room with objects but no photos of it (a scanned room): there is nothing to swipe, so
+    /// the picture is the 3D room and the Photos/3D switch isn't offered.
+    private var only3D: Bool { photos.isEmpty && !items.isEmpty }
     private var swipePage: Page { pages.contains(page) ? page : (pages.first ?? .other) }
 
     private func objects(on page: Page) -> [Item] {
@@ -1223,7 +1227,9 @@ struct SortView: View {
         .onChange(of: openCount) { old, new in
             if old > 0 && new == 0 && !relevant.isEmpty { showSummary = true }
         }
-        .onAppear { openRequestedTurn() }
+        .onAppear {
+            openRequestedTurn()
+        }
         .fullScreenCover(isPresented: $fullScreen3D) {
             SortRoomFullScreen(room: room, items: Array(items), numbers: numbers)
         }
@@ -1246,7 +1252,18 @@ struct SortView: View {
                 VStack(alignment: .leading, spacing: Space.l) {
                     progress
                     carousel
-                    if current != .model { dotsRow }
+                    if current != .model {
+                        dotsRow
+                    } else if only3D && context.canEditRoom {
+                        HStack {
+                            Spacer()
+                            Button { consent { showPhotoSources = true } } label: { Label("Add a photo", systemImage: "plus") }
+                                .font(.buttonCompact)
+                                .foregroundStyle(Color.accent)
+                                .frame(minHeight: Size.tapTarget)
+                                .buttonStyle(.plain)
+                        }
+                    }
                     if current != .add {
                         turnPills
                         listHeader.id("list")
@@ -1308,7 +1325,7 @@ struct SortView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            if !items.isEmpty && placing == nil { viewSwitch.padding(Space.s) }
+            if !items.isEmpty && placing == nil && !only3D { viewSwitch.padding(Space.s) }
         }
     }
 
@@ -1511,10 +1528,10 @@ struct SortView: View {
         let n = shown.count
         let objects = "\(n) \(n == 1 ? "object" : "objects")"
         if case .photo(let i) = current, photos.count > 1 {
-            return "Photo \((photos.firstIndex(of: i) ?? 0) + 1) · \(objects)"
+            return "\(objects) in photo \((photos.firstIndex(of: i) ?? 0) + 1)"
         }
-        if current == .model { return "In the room · \(objects)" }
-        return current == .other && !photos.isEmpty ? "Not in a photo · \(objects)" : objects.prefix(1).uppercased() + objects.dropFirst()
+        if current == .model { return "\(objects) in the room" }
+        return current == .other && !photos.isEmpty ? "\(objects) not in a photo" : objects.prefix(1).uppercased() + objects.dropFirst()
     }
 
     private var listHeader: some View {
@@ -1895,7 +1912,7 @@ struct SortObjectSheet: View {
         .scrollDismissesKeyboard(.interactively)
         // Removing and moving on sit at the bottom, away from the choices.
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: Space.s) {
+            VStack(spacing: Space.l) {
                 if SortActions.canRemove(item, context: context) {
                     Button(role: .destructive) { confirmRemove = true } label: {
                         HStack(spacing: Space.m) {
@@ -1913,14 +1930,14 @@ struct SortObjectSheet: View {
                     .buttonStyle(.app(.primary))
             }
             .padding(.horizontal, Space.page)
-            .padding(.top, Space.m)
-            .padding(.bottom, Space.s)
+            .padding(.top, Space.l)
+            .padding(.bottom, Space.m)
             .background(Color.surface)
             .hidesWithKeyboard()
         }
         .disabled(context.readOnly)
         .appSheet()
-        .presentationDetents([.large])
+        .presentationDetents([.fraction(0.82), .large])
         .presentationDragIndicator(.visible)
         .inviteFlow(isPresented: $showAddGuest, room: room, items: room.liveItems)
         .sheet(isPresented: $confirmRemove) {

@@ -107,9 +107,6 @@ struct RoomChrome<Trailing: View>: ViewModifier {
             Image(systemName: "eye").accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("Viewing as \(guest)").font(.detailStrong)
-                Text(session.isReadOnly(in: room) ? "Only \(guest) can change their things."
-                                                  : "Decisions you make here count as \(guest)’s.")
-                    .font(.detail)
             }
             Spacer()
             Button("Switch back") { togglePreview() }

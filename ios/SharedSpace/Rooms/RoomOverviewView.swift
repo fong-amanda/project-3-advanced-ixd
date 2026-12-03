@@ -84,6 +84,12 @@ struct RoomOverviewView: View {
                             Hairline(inset: Space.l)
                             // The same editor as setup and the Redesign tab; nothing changes until Save.
                             detailRow("Walls, doors & windows", "", opens: true) { showShape = true }
+                            if DeviceCapabilities.canScanRooms {
+                                Hairline(inset: Space.l)
+                                detailRow(room.isScanned ? "Rescan with LiDAR" : "Scan with LiDAR", "", opens: true) {
+                                    consent { session.showScan = true }
+                                }
+                            }
                         }
                     }
                     .listGroup()

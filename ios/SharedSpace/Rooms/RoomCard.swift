@@ -36,30 +36,22 @@ struct RoomSummaryCard: View {
     private var statusText: String {
         if me == .guest && room.liveItems.isEmpty { return "Shared by \(room.name(of: .host))" }
         if RoomDrafts.contains(room.id) && room.liveItems.isEmpty { return "Draft" }
-        var parts: [String] = []
+        // One fact, no separators: sorting progress, or who it's waiting on once your part is done.
         if room.sortEnabled {
             let items = me == .guest ? SortRules.items(room.liveItems, belongingTo: .guest) : room.liveItems
             if !items.isEmpty {
                 let decided = items.filter(\.isDecided).count
-                parts.append(decided == items.count ? "All \(items.count) decided" : "\(decided) of \(items.count) decided")
-                if me == .host && decided < items.count {
+                if decided == items.count { return "All \(items.count) sorted" }
+                if me == .host, room.hasGuest {
                     let theirs = items.filter { !$0.isDecided && $0.owner == .guest }.count
-                    let mine = items.count - decided - theirs
-                    if mine > 0 {
-                        parts.append("\(mine) need\(mine == 1 ? "s" : "") you")
-                    } else if theirs > 0 {
-                        parts.append(room.hasGuest ? "waiting on \(room.name(of: .guest))" : "not shared yet")
-                    }
+                    if theirs == items.count - decided { return "Waiting on \(room.name(of: .guest))" }
                 }
+                return "\(decided) of \(items.count) sorted"
             }
+            return "Nothing added yet"
         }
-        if room.planEnabled {
-            let layouts = room.liveDesigns.filter { $0.locked || !$0.livePlacements.isEmpty }.count
-            if layouts > 0 { parts.append("\(layouts) layout\(layouts == 1 ? "" : "s")") }
-        }
-        // A new room still says where it stands, so the card never looks unfinished.
-        if parts.isEmpty { return room.sortEnabled ? "Nothing added yet" : "No layouts yet" }
-        return parts.joined(separator: " · ")
+        let layouts = room.liveDesigns.filter { $0.locked || !$0.livePlacements.isEmpty }.count
+        return layouts == 0 ? "No layouts yet" : "\(layouts) layout\(layouts == 1 ? "" : "s")"
     }
 }
 

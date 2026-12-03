@@ -153,8 +153,8 @@ extension View {
     }
 
     /// The same sheet under another title, with more rows after the photo sources.
-    func addSheet(_ title: String, isPresented: Binding<Bool>, extras: [AddSheetRow],
+    func addSheet(_ title: String, isPresented: Binding<Bool>, extras: [AddSheetRow], asksConsent: Bool = true,
                   onPick: @escaping (UIImage) -> Void) -> some View {
-        modifier(PhotoSourcePicker(isPresented: isPresented, title: title, extras: extras, asksConsent: true, onPick: onPick))
+        modifier(PhotoSourcePicker(isPresented: isPresented, title: title, extras: extras, asksConsent: asksConsent, onPick: onPick))
     }
 }
