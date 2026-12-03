@@ -50,6 +50,10 @@ final class Router {
     var openRoomId: UUID?
     var roomTab: RoomTab = .items
     var showNewRoom = false
+    /// A room just created for someone else's things: offer the invite as it opens.
+    var inviteOnOpen: UUID?
+    /// A draft being reopened: setup opens filled in, on the step it was left at.
+    var resumeDraft: SetupDraft?
     var showAddRoom = false
     /// Set by "I’m invited" or an invite link; shows the join sheet.
     var joinRequest: JoinRequest?
@@ -111,8 +115,12 @@ struct RootView: View {
             if let id = openRoom?.id { await sync.openRoom(id) } else { await sync.closeRoom() }
         }
         .sheet(isPresented: $router.showAddRoom) { AddRoomSheet() }
-        .fullScreenCover(isPresented: $router.showNewRoom) {
-            NewRoomFlow { room in router.openRoom(room.id) }
+        .fullScreenCover(isPresented: $router.showNewRoom, onDismiss: { router.resumeDraft = nil }) {
+            NewRoomFlow(draft: router.resumeDraft) { room, invite in
+                // Straight into the room. If its things aren't only yours, the invite comes up once.
+                if invite { router.inviteOnOpen = room.id }
+                router.openRoom(room.id)
+            }
         }
         .sheet(item: $router.joinRequest) { request in
             JoinRoomSheet(initialCode: request.code) { roomId in router.openRoom(roomId) }
@@ -156,6 +164,7 @@ struct RoomView: View {
     @Environment(SyncEngine.self) private var sync
     @Environment(Router.self) private var router
     @State private var session = RoomSession()
+    @State private var showInvite = false
     @Query private var items: [Item]
     /// Height of the floating tab bar, measured.
     @State private var barHeight: CGFloat = 80
@@ -214,9 +223,17 @@ struct RoomView: View {
                 sync.activity = ActivityEvent(text: ScanCopy.found(result.objects.count), symbol: "viewfinder", status: nil)
             }
         }
+        .sheet(isPresented: $showInvite) { InviteSheet(room: room, items: items) }
         .environment(session)
         .captureConsent(for: room, isHost: room.role(of: sync.userId) == .host)
         .onAppear {
+            if router.inviteOnOpen == room.id {
+                router.inviteOnOpen = nil
+                // After the setup screen has finished closing. Needs sharing to be on.
+                if sync.isShared {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { showInvite = true }
+                }
+            }
             #if DEBUG
             if DemoData.asGuest { session.previewAsGuest = true }
             #endif

@@ -121,10 +121,22 @@ extension View {
     /// Sheets: white, 32-point corners; cards inside them switch to Mist.
     func appSheet() -> some View {
         self.background(Color.surface)
+            .dismissesKeyboardOnTap()
             .environment(\.onWhiteSurface, true)
             .presentationBackground(Color.surface)
             .presentationCornerRadius(Radius.sheet)
     }
+
+    /// Tapping anywhere that isn't a control puts the keyboard away.
+    func dismissesKeyboardOnTap() -> some View {
+        contentShape(Rectangle()).onTapGesture {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+    }
+
+    /// For a bar pinned to the bottom of the screen: it stays down (out of sight) while the
+    /// keyboard is up, instead of riding up on top of it.
+    func hidesWithKeyboard() -> some View { modifier(HidesWithKeyboard()) }
 
     /// Screen title with no heavy header bar: the page gradient shows through.
     func appNavigation(_ title: String, large: Bool = false) -> some View {
@@ -224,15 +236,18 @@ struct NumberBadge: View {
     var ring: Color = .accent
     /// On photos the badge stays white in dark mode and gets a shadow, so it reads on any picture.
     var placement: Placement = .onSurface
+    /// When selected, fill with this instead of Sage (the orange "this one" pin while checking a photo).
+    var highlight: Color? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Text("\(number)")
             .font(.badge)
-            .foregroundStyle(isSelected ? Color.onAccent : (placement == .onPhoto ? Color.onPhotoText : Color.textPrimary))
+            .foregroundStyle(isSelected ? (highlight == nil ? Color.onAccent : Color.onPhotoText)
+                             : (placement == .onPhoto ? Color.onPhotoText : Color.textPrimary))
             .frame(minWidth: size, minHeight: size)
-            .background(isSelected ? Color.accent : (placement == .onPhoto ? Color.photoBadge : Color.surface), in: Circle())
-            .overlay(Circle().strokeBorder(isSelected ? Color.accent : ring, lineWidth: size >= Size.pin ? Stroke.bold : Stroke.regular))
+            .background(isSelected ? (highlight ?? Color.accent) : (placement == .onPhoto ? Color.photoBadge : Color.surface), in: Circle())
+            .overlay(Circle().strokeBorder(isSelected ? (highlight ?? Color.accent) : ring, lineWidth: size >= Size.pin ? Stroke.bold : Stroke.regular))
             .elevation(.card, placement == .onPhoto)
             // The badge on a photo is always white, so its ring and text use the light palette in
             // dark mode too (the dark palette's pale decision colours fail 3:1 on white).
@@ -474,19 +489,11 @@ struct BrandMark: View {
 /// A room on the home screen: name, status and progress on the left, an 88-point tile in the
 /// room's tint on the right holding its photo.
 struct RoomCard: View {
-    /// A goal on the card: a tag ("Sorting", with its symbol) and how it's going ("7 of 11 decided").
-    struct Goal: Identifiable {
-        let title: String
-        let symbol: String
-        let tone: Tone
-        let status: String
-        var id: String { title }
-    }
-
     let name: String
+    /// What the room is, or is becoming: "Bedroom → Study". Empty to leave the line out.
     let plannedUse: String
+    /// One line on how it's going: "3 of 7 decided · waiting on Alex". Empty to leave it out.
     let status: String
-    var goals: [Goal] = []
     /// 0...1 decided, or nil to leave out the bar.
     var progress: Double?
     var image: UIImage?
@@ -498,43 +505,30 @@ struct RoomCard: View {
     var body: some View {
         let header = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.l))
                                                   : AnyLayout(HStackLayout(alignment: .top, spacing: Space.l))
-        VStack(alignment: .leading, spacing: Space.m) {
+        VStack(alignment: .leading, spacing: Space.l) {
             header {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Text(name).textRole(.cardTitle)
                         // At the largest sizes the tile drops below, so the ⋯ sits beside the name.
                         .padding(.trailing, reservesMenuCorner && typeSize.isAccessibilitySize ? Size.tapTarget : 0)
                     if !plannedUse.isEmpty {
-                        Text("Planned use: \(plannedUse)").textRole(.secondary)
+                        Text(plannedUse).textRole(.secondary)
+                            .accessibilityLabel(plannedUse.replacingOccurrences(of: " → ", with: " to "))
                     }
-                    if !status.isEmpty { Text(status).textRole(.secondary) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 tile
             }
-            if !goals.isEmpty {
+            if !status.isEmpty || progress != nil {
                 VStack(alignment: .leading, spacing: Space.s) {
-                    ForEach(goals) { goalRow($0) }
+                    if !status.isEmpty { Text(status).textRole(.secondary) }
+                    if let progress { ProgressBar(value: progress) }
                 }
             }
-            if let progress { ProgressBar(value: progress) }
         }
-        .card(padding: Space.xl, radius: Radius.cardLarge)
+        .card(padding: Space.xl)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-    }
-
-    /// One goal per row: "[Planning]  No layouts yet". The status takes the rest of the width (the
-    /// card is wide enough for "No layouts yet" on one line); at accessibility text sizes it goes
-    /// under the tag and wraps.
-    private func goalRow(_ goal: Goal) -> some View {
-        AdaptiveStack(spacing: Space.s) {
-            AppTag(kind: .tone(goal.tone), text: goal.title, symbol: goal.symbol)
-                .layoutPriority(1)
-            Text(goal.status).textRole(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .accessibilityElement(children: .combine)
     }
 
     private var tile: some View {
@@ -571,7 +565,7 @@ struct NoItemsYetView: View {
                 if context.canEditRoom {
                     Text(message)
                 } else {
-                    Text("\(context.room.name(of: .host)) hasn’t added any things to this room yet. You’ll see them here as soon as they do.")
+                    Text("\(context.room.name(of: .host)) hasn’t added any objects to this room yet. You’ll see them here as soon as they do.")
                 }
             }
             .textRole(.secondary)
@@ -732,7 +726,7 @@ struct AppTabBar<Value: Hashable>: View {
                     .padding(.vertical, stacked && !large ? Space.s : 0)
                     .frame(maxWidth: .infinity, minHeight: Size.control)
                     .background {
-                        if on { shape(stacked && !large).fill(Tone.sage.fill).overlay(shape(stacked && !large).stroke(Tone.sage.line, lineWidth: Stroke.regular)) }
+                        if on { shape(stacked && !large).fill(Tone.sage.fill) }
                     }
                     .contentShape(shape(stacked && !large))
                 }
@@ -771,7 +765,7 @@ struct AppTabBar<Value: Hashable>: View {
             KVRow(label: "Room code", value: "K7M2Q", valueFont: .codeSmall, tracking: Tracking.code) {
                 Button("Copy") {}.buttonStyle(.app(.primary, size: .compact))
             }
-            RoomCard(name: "Alex’s old room", plannedUse: "Study", status: "3 of 7 to decide", progress: 0.57)
+            RoomCard(name: "Alex’s old room", plannedUse: "Bedroom → Study", status: "3 of 7 decided · waiting on Alex", progress: 3 / 7)
             HStack { Avatar(name: "Linda", role: .host); Avatar(name: "Sam", role: .guest, online: true) }
             AppTabBar(items: [.init(value: 0, title: "Items", symbol: "list.bullet", badge: 3),
                               .init(value: 1, title: "Room plan", symbol: "cube")], selection: .constant(0))
@@ -779,4 +773,14 @@ struct AppTabBar<Value: Hashable>: View {
         .padding(Space.page)
     }
     .pageBackground()
+}
+
+private struct HidesWithKeyboard: ViewModifier {
+    @State private var keyboardUp = false
+
+    func body(content: Content) -> some View {
+        ZStack { if !keyboardUp { content } }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
+    }
 }

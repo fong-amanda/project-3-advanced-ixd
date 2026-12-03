@@ -17,6 +17,8 @@ struct PhotoPin: Identifiable, Equatable {
     var spokenLabel: String?
     /// Draw the selected pin larger, so it stands out while its card is on screen.
     var growsWhenSelected = false
+    /// Fill for the selected pin, instead of Sage.
+    var highlight: Color? = nil
 
     enum Mark: Equatable { case confirmed, removed }
 }
@@ -122,7 +124,7 @@ struct PhotoWithPins: View {
     private func marker(_ pin: PhotoPin) -> some View {
         Button { onTapPin?(pin.id) } label: {
             VStack(spacing: Space.xs) {
-                NumberBadge(number: pin.number, isSelected: pin.isSelected, ring: ring(pin), placement: .onPhoto)
+                NumberBadge(number: pin.number, isSelected: pin.isSelected, ring: ring(pin), placement: .onPhoto, highlight: pin.highlight)
                     // The decision's symbol rides on the pin, so the ring colour is never the only cue.
                     .overlay(alignment: .bottomTrailing) { statusMark(pin) }
                     .scaleEffect(Motion.scale(Motion.dragScale, when: dragging?.id == pin.id, reduceMotion: reduceMotion))

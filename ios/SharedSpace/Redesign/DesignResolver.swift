@@ -169,7 +169,7 @@ enum DesignResolver {
     static func hiddenSummary(_ leaving: [Item]) -> String? {
         guard !leaving.isEmpty else { return nil }
         let total = leaving.count
-        let noun = total == 1 ? "1 thing" : "\(total) things"
+        let noun = total == 1 ? "1 object" : "\(total) objects"
         let verb = total == 1 ? "is" : "are"
         let kinds = Set(leaving.map(\.status))
         if kinds.count == 1, let only = kinds.first { return "\(noun) marked \(only.shortLabel) \(verb) hidden" }

@@ -2,9 +2,11 @@ import SwiftUI
 
 // Buttons. Screens pick a role, size, width and whether it's selected; they never restyle a button.
 
-/// Every button in the app: a white capsule with a 1.5 pt outline. The colour lives in the label:
-/// Sage for main actions, Deep brown for neutral ones, Brick for destructive ones. Selected, it
-/// becomes the soft gradient tag in its colour with a thin matching outline. 52 pt tall (44 compact).
+/// Every button in the app. The main action on a screen (primary, regular size) is a filled Sage
+/// capsule with white text. Everything else is a white capsule with a 1.5 pt outline, where the
+/// colour lives in the label: Sage for compact primary actions, Deep brown for neutral ones, Brick
+/// for destructive ones. Selected, it becomes the flat tint in its colour with a thin matching
+/// outline. 52 pt tall (44 compact).
 struct AppButtonStyle: ButtonStyle {
     enum Role: CaseIterable { case primary, neutral, destructive }
     enum Scale: CaseIterable { case regular, compact }
@@ -23,6 +25,7 @@ struct AppButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed || previewPressed
         let fill = (width ?? (size == .regular ? .fill : .hug)) == .fill
+        let filled = (role == .primary || role == .destructive) && size == .regular && !isSelected
         configuration.label
             .font(size == .compact ? .buttonCompact : .button)
             .multilineTextAlignment(.center)
@@ -30,11 +33,17 @@ struct AppButtonStyle: ButtonStyle {
             .padding(.vertical, Space.s)
             .frame(minHeight: size == .compact ? Size.tapTarget : Size.control)
             .frame(maxWidth: fill ? .infinity : nil)
-            .foregroundStyle(isSelected ? role.tone.text : role.label)
+            .foregroundStyle(isSelected ? role.tone.text : (filled ? Color.onAccent : role.label))
             .background {
-                if isSelected { Capsule().fill(role.tone.fill) } else { Capsule().fill(pressed ? Color.track : Color.surface) }
+                if isSelected {
+                    Capsule().fill(role.tone.fill)
+                } else if filled {
+                    Capsule().fill(role == .destructive ? Color.danger : Color.accent).opacity(pressed ? 0.85 : 1)
+                } else {
+                    Capsule().fill(pressed ? Color.track : Color.surface)
+                }
             }
-            .overlay(Capsule().strokeBorder(isSelected ? role.tone.line : Color.outline, lineWidth: Stroke.regular))
+            .overlay(Capsule().strokeBorder(isSelected || filled ? Color.clear : Color.outline, lineWidth: Stroke.regular))
             .contentShape(Capsule())
             .opacity(isEnabled ? 1 : Opacity.disabled)
             .scaleEffect(Motion.scale(Motion.pressedScale, when: pressed, reduceMotion: reduceMotion))
@@ -93,20 +102,22 @@ struct IconButton: View {
     }
 }
 
-/// Back: a 48-point white circle with a Deep brown chevron.
+/// Back: a 36-point white circle with a soft shadow and no outline, in a 44-point tap area.
+/// `symbol: "xmark"` makes it Cancel.
 struct BackButton: View {
     var label = "Back"
+    var symbol = "chevron.left"
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "chevron.left")
+            Image(systemName: symbol)
                 .font(.button)
                 .dynamicTypeSize(...Size.iconTypeLimit)
-                .foregroundStyle(Color.iconNeutral)
-                .frame(width: Size.backButton, height: Size.backButton)
-                .background(Circle().fill(Color.surface))
-                .overlay(Circle().strokeBorder(Color.outline, lineWidth: Stroke.regular))
+                .foregroundStyle(Color.textPrimary)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(Color.surface).elevation(.card))
+                .frame(width: Size.tapTarget, height: Size.tapTarget)
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
@@ -124,7 +135,7 @@ struct ToolbarIcon: View {
     }
 }
 
-/// The screen's one main action, bottom right: a white capsule with a Sage circle and a label.
+/// The screen's one main action, bottom right: a Sage capsule with a white symbol and label.
 /// Lists under it add `Size.floatingClearance` of bottom padding so they scroll clear.
 struct FloatingActionButton: View {
     let title: String
@@ -138,15 +149,13 @@ struct FloatingActionButton: View {
                     .font(.button)
                     .dynamicTypeSize(...Size.iconTypeLimit)
                     .foregroundStyle(Color.onAccent)
-                    .frame(width: Size.floatingButtonIcon, height: Size.floatingButtonIcon)
-                    .background(Circle().fill(Color.accent))
                     .accessibilityHidden(true)
-                Text(title).font(.button).foregroundStyle(Color.textPrimary)
+                Text(title).font(.button).foregroundStyle(Color.onAccent)
             }
-            .padding(.leading, Space.s)
-            .padding(.trailing, Space.xl)
-            .frame(minHeight: Size.floatingButton)
-            .background(Capsule().fill(Color.surface))
+            .padding(.leading, Space.xl)
+            .padding(.trailing, Space.xxl)
+            .frame(minHeight: Size.floatingButton - Space.xs)
+            .background(Capsule().fill(Color.accent))
             .contentShape(Capsule())
             .elevation(.floating)
         }
@@ -262,7 +271,7 @@ struct DecisionButton: View {
 
     @ViewBuilder private func selectable<S: InsettableShape>(_ shape: S) -> some View {
         if isSelected {
-            shape.fill(tone.fill).overlay(shape.strokeBorder(tone.line, lineWidth: Stroke.regular))
+            shape.fill(tone.fill)
         } else {
             shape.fill(Color.surface).overlay(shape.strokeBorder(Color.outline, lineWidth: Stroke.regular))
         }

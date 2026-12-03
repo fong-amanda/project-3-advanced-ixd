@@ -480,16 +480,13 @@ private struct InputSamples: View {
 private struct RoomCardSamples: View {
     var body: some View {
         VStack(spacing: Space.l) {
-            RoomCard(name: "Alex’s old room", plannedUse: "Study", status: "4 waiting for Alex",
-                     goals: [.init(title: RoomGoal.sort.tag, symbol: RoomGoal.sort.symbol, tone: RoomGoal.sort.tone, status: "3 of 7 decided"),
-                             .init(title: RoomGoal.plan.tag, symbol: RoomGoal.plan.symbol, tone: RoomGoal.plan.tone, status: "No layouts yet")],
+            RoomCard(name: "Alex’s old room", plannedUse: "Bedroom → Study", status: "3 of 7 decided · waiting on Alex",
                      progress: 3 / 7, tint: .sage, reservesMenuCorner: true)
                 .overlay(alignment: .topTrailing) { cornerMenu }
-            RoomCard(name: "Spare room", plannedUse: "", status: "",
-                     goals: [.init(title: RoomGoal.plan.tag, symbol: RoomGoal.plan.symbol, tone: RoomGoal.plan.tone, status: "2 layouts")],
+            RoomCard(name: "Spare room", plannedUse: "Guest room", status: "2 layouts",
                      tint: .brown, reservesMenuCorner: true)
                 .overlay(alignment: .topTrailing) { cornerMenu }
-            Text("Each goal is its own row: tag, then status. ⋯ opens Archive and Delete; so does touch and hold.").textRole(.hint)
+            Text("Name, what the room is becoming, then one status line. ⋯ opens Archive and Delete; so does touch and hold.").textRole(.hint)
         }
     }
 

@@ -2,8 +2,9 @@ import SwiftUI
 
 // Selection controls and inputs.
 
-/// A chip ("Guest room", "Box room 7′ 10″ × 9′ 2″"): a default button that becomes the gradient
-/// tag when selected. Chips sit in scrolling rows (see ChipPicker) or wrap (FlowLayout).
+/// A chip ("Guest room"): a choice, not an action and not a text field, so it has no outline.
+/// White (Mist on white sheets); selected, it's the solid tone colour with white text.
+/// Chips sit in scrolling rows (see ChipPicker) or wrap (FlowLayout).
 struct AppChip: View {
     let title: String
     var detail: String?
@@ -17,7 +18,7 @@ struct AppChip: View {
             HStack(spacing: Space.xs) {
                 if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
                 Text(title)
-                if let detail { Text(detail).font(.detail).foregroundStyle(isSelected ? tone.text : Color.textSecondary) }
+                if let detail { Text(detail).font(.detail).foregroundStyle(isSelected ? Color.onAccent : Color.textSecondary) }
             }
         }
         .buttonStyle(AppChipStyle(isSelected: isSelected, tone: tone))
@@ -31,19 +32,24 @@ struct AppChipStyle: ButtonStyle {
     /// Gallery only.
     var previewPressed = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.onWhiteSurface) private var onWhite
 
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed || previewPressed
         configuration.label
             .font(.buttonCompact)
-            .foregroundStyle(isSelected ? tone.text : Color.textPrimary)
+            .foregroundStyle(isSelected ? Color.onAccent : Color.textPrimary)
             .padding(.horizontal, Space.l)
             .padding(.vertical, Space.s)
             .frame(minHeight: Size.tapTarget)
             .background {
-                if isSelected { Capsule().fill(tone.fill) } else { Capsule().fill(pressed ? Color.track : Color.surface) }
+                if isSelected {
+                    Capsule().fill(tone.icon)
+                } else {
+                    Capsule().fill(pressed ? Color.track : (onWhite ? Color.surfaceMuted : Color.surface))
+                        .shadow(color: Color.shadowBase.opacity(onWhite ? 0 : 0.12), radius: 2, y: 1)
+                }
             }
-            .overlay(Capsule().strokeBorder(isSelected ? tone.line : Color.outline, lineWidth: Stroke.regular))
             .contentShape(Capsule())
             .opacity(isEnabled ? 1 : Opacity.disabled)
     }
@@ -77,7 +83,7 @@ struct ChipPicker<Value: Hashable>: View {
                         HStack(spacing: Space.xs) {
                             Text(option.title)
                             if let count = option.count, count > 0 {
-                                Text("\(count)").foregroundStyle(on ? Tone.sage.text : Color.textSecondary)
+                                Text("\(count)").foregroundStyle(on ? Color.onAccent : Color.textSecondary)
                             }
                             if let symbol = option.symbol {
                                 Image(systemName: symbol).accessibilityLabel(option.symbolLabel ?? "")
@@ -89,7 +95,6 @@ struct ChipPicker<Value: Hashable>: View {
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
-            .padding(.vertical, Stroke.regular)   // room for the outlines
         }
         .scrollClipDisabled()
         .accessibilityElement(children: .contain)
@@ -97,25 +102,38 @@ struct ChipPicker<Value: Hashable>: View {
     }
 }
 
-/// A full-width choice with a tick ("Yes, there are items", "Just me"). Selected: the sage
-/// gradient with a thin outline and a filled tick.
+/// A full-width choice with a tick ("Sort things", "Just me"). No outline. A white card;
+/// selected, it's solid Sage with white text and a white tick (never green on green).
 struct PickRow: View {
     let title: String
     var subtitle: String?
+    /// An SF Symbol shown in a rounded tile at the start of the row.
+    var symbol: String?
     var isSelected: Bool
     var action: () -> Void
+    @Environment(\.onWhiteSurface) private var onWhite
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: Space.m) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.button)
+                        .dynamicTypeSize(...Size.iconTypeLimit)
+                        .foregroundStyle(isSelected ? Color.onAccent : Color.accent)
+                        .frame(width: Size.iconCircle, height: Size.iconCircle)
+                        .background(isSelected ? Color.onAccent.opacity(0.18) : Color.tintSage,
+                                    in: RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous))
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    Text(title).font(.bodyStrong).foregroundStyle(isSelected ? Tone.sage.text : Color.textPrimary)
+                    Text(title).font(.bodyStrong).foregroundStyle(isSelected ? Color.onAccent : Color.textPrimary)
                     if let subtitle {
-                        Text(subtitle).font(.detail).foregroundStyle(isSelected ? Tone.sage.text : Color.textSecondary)
+                        Text(subtitle).font(.detail).foregroundStyle(isSelected ? Color.onAccent : Color.textSecondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                TickBadge(isOn: isSelected)
+                TickBadge(isOn: isSelected, onAccentFill: true)
             }
             .padding(.horizontal, Space.xl)
             .padding(.vertical, Space.m)
@@ -123,9 +141,9 @@ struct PickRow: View {
             .background {
                 let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
                 if isSelected {
-                    shape.fill(Tone.sage.fill).overlay(shape.strokeBorder(Tone.sage.line, lineWidth: Stroke.regular))
+                    shape.fill(Color.accent)
                 } else {
-                    shape.fill(Color.surface).overlay(shape.strokeBorder(Color.outline, lineWidth: Stroke.regular))
+                    shape.fill(onWhite ? Color.surfaceMuted : Color.surface).elevation(.card, !onWhite)
                 }
             }
             .contentShape(Rectangle())
@@ -138,13 +156,15 @@ struct PickRow: View {
 /// Round tick: filled Sage when on, an empty ring when off (selection never relies on colour alone).
 struct TickBadge: View {
     var isOn: Bool
+    /// On a solid Sage row: the tick is a white circle with a Sage checkmark.
+    var onAccentFill = false
     var body: some View {
         Image(systemName: "checkmark")
             .font(.badge)
             .dynamicTypeSize(...Size.iconTypeLimit)
-            .foregroundStyle(isOn ? Color.onAccent : .clear)
+            .foregroundStyle(isOn ? (onAccentFill ? Color.accent : Color.onAccent) : .clear)
             .frame(width: Size.tick, height: Size.tick)
-            .background(isOn ? Color.accent : Color.clear, in: Circle())
+            .background(isOn ? (onAccentFill ? Color.onAccent : Color.accent) : Color.clear, in: Circle())
             .overlay(Circle().strokeBorder(isOn ? Color.clear : Color.outlineStrong, lineWidth: Stroke.regular))
             .accessibilityHidden(true)
     }
@@ -279,7 +299,8 @@ struct DimensionFields: View {
     }
 }
 
-/// Text field look: white, rounded, a visible outline, 52 points tall.
+/// Text field look: a white rectangle with 12-point corners and a visible outline, 52 points tall.
+/// The only outlined control that isn't a button, so it can't be mistaken for a chip.
 struct AppTextFieldStyle: TextFieldStyle {
     enum Kind { case line, area }
     var kind: Kind = .line
@@ -291,8 +312,8 @@ struct AppTextFieldStyle: TextFieldStyle {
             .padding(.horizontal, Space.l)
             .padding(.vertical, kind == .area ? Space.m : Space.xs)
             .frame(minHeight: Size.control)
-            .background(Color.surface, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
+            .background(Color.surface, in: RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous)
                 .strokeBorder(Color.outlineStrong, lineWidth: Stroke.regular))
     }
 }
@@ -353,7 +374,7 @@ struct ProgressSegments: View {
             HStack { AppChip(title: "Study", isSelected: true) {}; AppChip(title: "Guest room", isSelected: false) {} }
             AppChip(title: "Disabled", isSelected: false) {}.disabled(true)
             PickRow(title: "Yes, there are items", isSelected: true) {}
-            PickRow(title: "No, the room is empty", subtitle: "You can add things later", isSelected: false) {}
+            PickRow(title: "No, the room is empty", subtitle: "You can add objects later", isSelected: false) {}
             ToggleRow(title: "I measured the room", subtitle: "Turns on fit checks", isOn: $on)
             LengthStepper(label: "Width", value: $length, range: 150...800, units: .feet)
             TextField("Room name", text: .constant("Alex’s old room")).textFieldStyle(.app)

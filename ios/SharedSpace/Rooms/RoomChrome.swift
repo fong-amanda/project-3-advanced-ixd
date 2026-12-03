@@ -135,23 +135,28 @@ private struct RoomRemoval: ViewModifier {
     func body(content: Content) -> some View {
         content
             // Host only: deletes the room and everything in it, here and on the server.
-            .confirmationDialog("Delete this room?", isPresented: present($deleting), titleVisibility: .visible,
-                                presenting: deleting) { room in
-                Button("Delete Room", role: .destructive) { delete(room) }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("This permanently removes the room, its scan and photo, every item and decision, all designs, and the room code. This can’t be undone.")
-            }
-            .confirmationDialog("Leave \(leaving?.name ?? "room")?", isPresented: present($leaving), titleVisibility: .visible,
-                                presenting: leaving) { room in
-                Button("Leave Room", role: .destructive) {
-                    Task {
-                        await sync.leave(room)
-                        router.closeRoom()
-                    }
+            .sheet(isPresented: present($deleting)) {
+                if let room = deleting {
+                    ConfirmSheet(title: "Delete this room?",
+                                 message: "Its scan, photos, items, decisions and layouts are removed for everyone. This can’t be undone.",
+                                 confirmTitle: "Delete room") {
+                        deleting = nil
+                        delete(room)
+                    } onCancel: { deleting = nil }
                 }
-            } message: { _ in
-                Text("It’s removed from this phone. You can rejoin later with the room code.")
+            }
+            .sheet(isPresented: present($leaving)) {
+                if let room = leaving {
+                    ConfirmSheet(title: "Leave \(room.name)?",
+                                 message: "It’s removed from this phone. You can rejoin later with the room code.",
+                                 confirmTitle: "Leave room") {
+                        leaving = nil
+                        Task {
+                            await sync.leave(room)
+                            router.closeRoom()
+                        }
+                    } onCancel: { leaving = nil }
+                }
             }
     }
 
@@ -174,6 +179,33 @@ private struct RoomRemoval: ViewModifier {
                     message: "You’re offline, so the room will be removed from the server\(guest.map { " and from \($0)’s phone" } ?? "") as soon as you’re back online.")
             }
         }
+    }
+}
+
+/// A destructive confirmation as a bottom sheet: what happens, a filled Brick button, and Cancel.
+struct ConfirmSheet: View {
+    let title: String
+    let message: String
+    let confirmTitle: String
+    var onConfirm: () -> Void
+    var onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            Text(title).textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+            Text(message).textRole(.body)
+            Button(confirmTitle, role: .destructive, action: onConfirm)
+                .buttonStyle(.app(.destructive))
+                .padding(.top, Space.s)
+            Button("Cancel", action: onCancel)
+                .buttonStyle(.app(.neutral))
+            Spacer(minLength: 0)
+        }
+        .fixedSize(horizontal: false, vertical: false)
+        .padding(Space.page)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appSheet()
+        .presentationDetents([.height(340)])
     }
 }
 
