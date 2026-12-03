@@ -132,7 +132,7 @@ struct PhotoWithPins: View {
                     .scaleEffect(pin.isSelected && pin.growsWhenSelected ? Self.highlightScale : 1)
                     .opacity(pin.mark == .removed && !pin.isSelected ? Opacity.removedPin : 1)
                 if pin.isSelected {
-                    PhotoLabel(text: pin.statusText.map { "\(pin.label) · \($0.prefix(1).uppercased() + $0.dropFirst())" } ?? pin.label)
+                    PhotoLabel(text: pin.statusText.map { "\(pin.label), \($0)" } ?? pin.label)
                 }
             }
             // The badge is 30 points; the tap area is at least 44 × 44.
@@ -142,7 +142,7 @@ struct PhotoWithPins: View {
         .buttonStyle(.plain)
         .accessibilityLabel(pin.spokenLabel ?? "\(pin.number), \(pin.label)\(pin.statusText.map { ", \($0)" } ?? "")")
         .accessibilityAddTraits(pin.isSelected ? .isSelected : [])
-        .accessibilityShowsLargeContentViewer { Text("\(pin.number) · \(pin.label)") }
+        .accessibilityShowsLargeContentViewer { Text("\(pin.number). \(pin.label)") }
     }
 
     /// A small white-on-colour symbol for decided things (keep ✓, send 📦, let go ✕ …).

@@ -185,7 +185,8 @@ struct ARRoomView: View {
     @ViewBuilder private var alignButton: some View {
         switch ar.alignment {
         case .none where !plan.isEmpty || canEdit:
-            pill("Line up with your plan", "scope") { ar.startManual() }
+            pill("Line up", "scope") { ar.startManual() }
+                .accessibilityLabel("Line up with your plan")
         case .relocalizing where ar.relocalizeIsSlow:
             pill("Line up by hand instead", "hand.tap") { ar.startManual() }
         case .aligned:
@@ -212,22 +213,21 @@ struct ARRoomView: View {
         if !ar.floorFound { return "Move your iPhone slowly to find the floor" }
         if let note = ar.notice { return note }
         if ar.selected != nil { return nil }
-        if let choice = ar.choice { return "Tap the floor to place the \(choice.name.lowercased())" }
-        return "Choose a piece below"
+        // "Place here" already says what to do once a piece is chosen.
+        return ar.choice == nil ? "Choose a piece below" : nil
     }
 
     /// The pieces to place, and "Place here" (puts it on the floor in the middle of the screen).
     private var chooser: some View {
         VStack(spacing: Space.s) {
+            // With one piece there is nothing to choose between.
+            if choices.count > 1 {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Space.s) {
                     ForEach(choices) { piece in
                         let on = ar.choice?.id == piece.id
                         Button { ar.choice = piece } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(piece.name).font(.detailStrong).lineLimit(1)
-                                Text(units.dims(piece.w, piece.d, piece.h)).font(.detail).lineLimit(1)
-                            }
+                            Text(piece.name).font(.detailStrong).lineLimit(1)
                             .foregroundStyle(on ? Color.onAccent : Color.textPrimary)
                             .padding(.horizontal, Space.m)
                             .frame(minHeight: Size.tapTarget)
@@ -241,6 +241,7 @@ struct ARRoomView: View {
                 }
             }
             .scrollClipDisabled()
+            }
             if let choice = ar.choice {
                 Button { ar.placeAtCenter() } label: {
                     Label("Place here", systemImage: "plus.viewfinder")

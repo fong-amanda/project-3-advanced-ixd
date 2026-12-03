@@ -94,23 +94,19 @@ struct FloorPlanView: View {
             c.rotate(by: .degrees(entry.yawDeg))
             let rect = CGRect(x: -entry.widthCm * map.scale / 2, y: -entry.depthCm * map.scale / 2,
                               width: entry.widthCm * map.scale, height: entry.depthCm * map.scale)
-            let shape = Path(roundedRect: rect, cornerRadius: Radius.drawing)
+            let shape = outline(entry, rect)
             style(entry, shape: shape, in: &c)
+            if !entry.isGhost && !entry.isFlat { detail(entry, rect: rect, in: &c) }
 
-            if showLabels && !entry.isFlat && rect.width > 40 && rect.height > 20 {
+            if showLabels && !entry.isFlat && min(rect.width, rect.height) > 22 {
+                // What it is, as its icon in the middle: names overlap and get cut off at this size.
                 c.rotate(by: .degrees(-entry.yawDeg))
-                // Leaving things get their decision's symbol in front of the name, not just a colour.
-                let mark: Text = if case .leaving(let status) = entry.style {
-                    Text(Image(systemName: status.icon)) + Text(" ")
-                } else if entry.style == .hiddenInDesign {
-                    Text(Image(systemName: "eye.slash")) + Text(" ")
-                } else {
-                    Text("")
-                }
-                let text = (mark + Text(entry.name))
-                    .font(.planLabel(fitting: rect.width))
-                    .foregroundStyle(entry.isGhost ? Color.textSecondary : Color.textPrimary)
-                c.draw(text, in: CGRect(x: -rect.width / 2 + 2, y: -rect.height / 2, width: rect.width - 4, height: rect.height))
+                let symbol: String = if case .leaving(let status) = entry.style { status.icon }
+                    else if entry.style == .hiddenInDesign { "eye.slash" } else { entry.kind.symbol }
+                let side = min(min(rect.width, rect.height) * 0.42, 22)
+                c.draw(Text(Image(systemName: symbol)).font(.system(size: side, weight: .medium))
+                        .foregroundStyle(entry.isGhost ? Color.textSecondary : Color.textPrimary.opacity(0.75)),
+                       at: .zero)
             }
         }
 
@@ -136,17 +132,21 @@ struct FloorPlanView: View {
         let selected = entry.id == selectedId
         switch entry.style {
         case .normal:
-            c.fill(shape, with: .color(entry.isFlat ? Color.material(entry.colorHex).opacity(Opacity.rugFill) : .tintBrown))
+            // Each kind of furniture in its own material colour, so a bed and a cabinet don't look alike.
+            c.fill(shape, with: .color(entry.isFlat ? Color.material(entry.colorHex).opacity(Opacity.rugFill) : .surface))
+            if !entry.isFlat { c.fill(shape, with: .color(Color.material(entry.colorHex).opacity(0.38))) }
             c.stroke(shape, with: .color(entry.isFlat ? .clear : .iconNeutral), lineWidth: Stroke.regular)
         case .moved:
-            c.fill(shape, with: .color(.tintBrown))
+            c.fill(shape, with: .color(.surface))
+            c.fill(shape, with: .color(Color.material(entry.colorHex).opacity(0.38)))
             c.stroke(shape, with: .color(.iconNeutral), lineWidth: Stroke.bold)
         case .newPiece:
+            // Added in this layout: sage, with a solid line. Dashed means leaving.
             c.fill(shape, with: .color(entry.isFlat ? Color.tintSage.opacity(Opacity.zoneFill) : .tintSage))
             if entry.problem != nil {
                 c.stroke(shape, with: .color(.letGo), style: StrokeStyle(lineWidth: Stroke.bold, dash: Stroke.dashed))
             } else {
-                c.stroke(shape, with: .color(.accent), style: StrokeStyle(lineWidth: Stroke.bold, dash: Stroke.dashed))
+                c.stroke(shape, with: .color(.accent), lineWidth: Stroke.bold)
             }
         case .leaving(let status):
             c.stroke(shape, with: .color(status.color), style: StrokeStyle(lineWidth: Stroke.regular, dash: Stroke.dashed))
@@ -154,6 +154,49 @@ struct FloorPlanView: View {
             c.stroke(shape, with: .color(.textSecondary), style: StrokeStyle(lineWidth: Stroke.regular, dash: Stroke.dotted))
         }
         if selected { c.stroke(shape, with: .color(.accent), lineWidth: Stroke.heavy) }
+    }
+
+    /// The footprint's outline: round for things that are round from above, square-cornered otherwise.
+    private func outline(_ entry: PlanEntry, _ rect: CGRect) -> Path {
+        switch entry.kind {
+        case .lamp, .plant, .pouf: Path(ellipseIn: rect)
+        case .chair, .armchair, .sofa: Path(roundedRect: rect, cornerRadius: min(rect.width, rect.height) * 0.28)
+        default: Path(roundedRect: rect, cornerRadius: Radius.drawing)
+        }
+    }
+
+    /// A few lines that say what a shape is, seen from above: pillows on a bed, a chair's back,
+    /// a tabletop's edge, a cabinet's doors.
+    private func detail(_ entry: PlanEntry, rect: CGRect, in c: inout GraphicsContext) {
+        let line = GraphicsContext.Shading.color(Color.iconNeutral.opacity(0.6))
+        let w = rect.width, h = rect.height
+        guard min(w, h) > 18 else { return }
+        switch entry.kind {
+        case .bed:
+            let gap = w * 0.08, pw = (w - gap * 3) / 2, ph = min(h * 0.16, 20)
+            for i in 0..<2 {
+                let x = rect.minX + gap + CGFloat(i) * (pw + gap)
+                c.stroke(Path(roundedRect: CGRect(x: x, y: rect.minY + h * 0.06, width: pw, height: ph), cornerRadius: ph / 3),
+                         with: line, lineWidth: 1)
+            }
+            var fold = Path()
+            fold.move(to: CGPoint(x: rect.minX, y: rect.minY + h * 0.32))
+            fold.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + h * 0.32))
+            c.stroke(fold, with: line, lineWidth: 1)
+        case .chair, .armchair, .sofa, .bench:
+            let back = CGRect(x: rect.minX + 2, y: rect.minY + 2, width: w - 4, height: max(h * 0.22, 4))
+            c.stroke(Path(roundedRect: back, cornerRadius: 3), with: line, lineWidth: 1)
+        case .desk, .table, .sideTable, .nightstand, .tvUnit:
+            let inset = min(w, h) * 0.14
+            c.stroke(Path(roundedRect: rect.insetBy(dx: inset, dy: inset), cornerRadius: 2), with: line, lineWidth: 1)
+        case .bookshelf, .wardrobe, .dresser, .cabinet:
+            var doors = Path()
+            doors.move(to: CGPoint(x: rect.midX, y: rect.minY))
+            doors.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+            c.stroke(doors, with: line, lineWidth: 1)
+        default:
+            break
+        }
     }
 
     // MARK: Touch

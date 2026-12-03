@@ -22,7 +22,7 @@ struct FurnitureCreditsView: View {
                         ForEach(abo) { piece in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(piece.name).textRole(.bodyStrong)
-                                Text([piece.brand, piece.credit?.sourceURL?.lastPathComponent].compactMap { $0 }.joined(separator: " · "))
+                                Text([piece.brand, piece.credit?.sourceURL?.lastPathComponent].compactMap { $0 }.joined(separator: ", "))
                                     .textRole(.secondary)
                             }
                             .accessibilityElement(children: .combine)

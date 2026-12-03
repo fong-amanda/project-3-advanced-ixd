@@ -21,6 +21,10 @@ enum ScanCopy {
 /// Scan a room with LiDAR (RoomPlan): walk around, tap Done, check what was found, use it.
 /// Hands back the walls, doors, windows, ceiling height and furniture in room coordinates.
 struct ScanFlowView: View {
+    /// "Mine / Sam's / Shared" for a room that holds two people's things (setup only).
+    var ownerChoices: [(owner: Owner, title: String)] = []
+    /// Where checking the scan sits in the setup's progress bar (setup only).
+    var progress: (count: Int, current: Int)? = nil
     var onUse: (ScanResult, CapturedRoom) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var phase: Phase = .scanning
@@ -100,13 +104,13 @@ struct ScanFlowView: View {
             }
             .navigationTitle("Scan the room")
         case .review(let result, let room):
-            ScanReview(result: result) { edited in
+            ScanReview(result: result, ownerChoices: ownerChoices, progress: progress) { edited in
                 onUse(edited, room)
                 dismiss()
             } onRescan: {
                 phase = .scanning
             }
-            .navigationTitle("Check the scan")
+            .navigationTitle("")
         case .failed(let message):
             ContentUnavailableView {
                 Label("The scan didn’t work", systemImage: "viewfinder")
@@ -122,218 +126,240 @@ struct ScanFlowView: View {
 
 // MARK: - Check the scan
 
-/// What the scan found, before it's used. Everything can be fixed here: rename a thing or change
-/// what kind it is, remove what isn't furniture, add what was missed, and say whether each door
-/// is really a door, a closet or a window.
+/// What the scan found, before it's used, in two steps like the rest of setup: the room (its
+/// outline, doors, closets and windows), then the objects in it.
 private struct ScanReview: View {
     @State private var result: ScanResult
+    /// "Mine / Sam's / Shared" when the room holds two people's things; empty otherwise.
+    let ownerChoices: [(owner: Owner, title: String)]
+    /// Where these two steps sit in the setup's progress bar, when shown from setup.
+    let progress: (count: Int, current: Int)?
     var onUse: (ScanResult) -> Void
     var onRescan: () -> Void
 
+    private enum Stage { case room, objects }
+    @State private var stage: Stage = .room
+
     @State private var editing: Editing?
-    @State private var highlighted: UUID?
     @State private var selectedOpening: UUID?
+    @State private var showOpening = false
+    @State private var showEditor = false
+    @State private var showAdd = false
+    @State private var newPhoto: NewPhoto?
+    /// Objects left out: everything the scan found starts ticked.
+    @State private var unticked: Set<UUID> = []
+    @State private var owners: [UUID: Owner] = [:]
+    @State private var tab: Owner
 
     private enum Editing: Identifiable {
-        case found(UUID), added(UUID), new
+        case found(UUID), added(UUID)
         var id: String {
             switch self {
             case .found(let id): "f\(id)"
             case .added(let id): "a\(id)"
-            case .new: "new"
             }
         }
     }
 
-    init(result: ScanResult, onUse: @escaping (ScanResult) -> Void, onRescan: @escaping () -> Void) {
+    private struct NewPhoto: Identifiable {
+        let id = UUID()
+        let image: UIImage
+    }
+
+    init(result: ScanResult, ownerChoices: [(owner: Owner, title: String)], progress: (count: Int, current: Int)?,
+         onUse: @escaping (ScanResult) -> Void, onRescan: @escaping () -> Void) {
         _result = State(initialValue: result)
+        _tab = State(initialValue: ownerChoices.first?.owner ?? .host)
+        self.ownerChoices = ownerChoices
+        self.progress = progress
         self.onUse = onUse
         self.onRescan = onRescan
     }
 
     private let units = UnitSystem.feet
-    private static let planAnchor = "scan-plan"
+    private var hasOwners: Bool { ownerChoices.count > 1 }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.l) {
-                    ScanPlanDrawing(result: result, highlighted: highlighted, selectedOpening: selectedOpening) { id in
-                        if let id { editing = .found(id) }
-                    }
-                    .padding(Space.m)
-                    .card()
-                    .id(Self.planAnchor)
-
-                    let doors = result.shape.openings.filter { $0.kind == .door }.count
-                    let closets = result.shape.openings.filter { $0.kind == .closet }.count
-                    let windows = result.shape.openings.filter { $0.kind == .window }.count
-                    Text("\(units.roomLength(result.shape.bounds.maxX)) × \(units.roomLength(result.shape.bounds.maxZ)), ceiling \(units.roomLength(result.heightCm)) · \(result.shape.corners.count) walls, \(plural(doors, "door")), \(closets > 0 ? plural(closets, "closet") + ", " : "")\(plural(windows, "window"))")
-                        .textRole(.secondary)
-
-                    furniture
-                    openings(proxy)
-
-                    Button("Use this scan") { onUse(result) }.buttonStyle(.app(.primary))
-                    Button("Scan again", action: onRescan).buttonStyle(.app(.primary, size: .compact)).frame(maxWidth: .infinity)
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.l) {
+                if let progress {
+                    ProgressSegments(count: progress.count, current: progress.current + (stage == .objects ? 1 : 0))
                 }
-                .pagePadding()
+                switch stage {
+                case .room: roomStage
+                case .objects: objectsStage
+                }
             }
+            .pagePadding()
         }
         .pageBackground()
-        .sheet(item: $editing) { target in
-            switch target {
-            case .found(let id):
-                if let i = result.objects.firstIndex(where: { $0.id == id }) {
-                    ScanThingSheet(title: "Object \(i + 1)", name: result.objects[i].name, category: result.objects[i].category,
-                                   photo: result.objects[i].photo, plan: AnyView(ScanPlanDrawing(result: result, highlighted: id))) { edit in
-                        if let edit {
-                            result.objects[i].name = edit.name
-                            result.objects[i].category = edit.category
-                        } else {
-                            result.objects.remove(at: i)
-                        }
-                    }
-                }
-            case .added(let id):
-                if let i = result.added.firstIndex(where: { $0.id == id }) {
-                    ScanThingSheet(title: "Edit item", name: result.added[i].name, category: result.added[i].category,
-                                   photo: nil, plan: nil) { edit in
-                        if let edit { result.added[i].name = edit.name; result.added[i].category = edit.category }
-                        else { result.added.remove(at: i) }
-                    }
-                }
-            case .new:
-                ScanThingSheet(title: "Add something we missed", name: "", category: .other, photo: nil, plan: nil, isNew: true) { edit in
-                    if let edit { result.added.append(.init(name: edit.name, category: edit.category)) }
-                }
+        .safeAreaInset(edge: .bottom) { footer }
+        .sheet(isPresented: $showOpening, onDismiss: { selectedOpening = nil }) { openingSheet }
+        .sheet(isPresented: $showEditor) { editorSheet }
+        .sheet(item: $editing) { target in editSheet(target) }
+        .sheet(item: $newPhoto) { photo in
+            ScanAddSheet(picture: photo.image) { name in
+                result.added.append(.init(name: name, category: ItemCategory.guess(from: name), photo: photo.image))
             }
+        }
+        .addSheet("Add an object", isPresented: $showAdd, extras: [], asksConsent: false) { image in
+            newPhoto = NewPhoto(image: image)
         }
     }
 
-    // MARK: Furniture
-
-    private var furniture: some View {
-        VStack(alignment: .leading, spacing: Space.m) {
-            Text("Furniture").font(.cardTitle).accessibilityAddTraits(.isHeader)
-            Text(ScanCopy.found(result.objects.count)).textRole(.body)
-            if !result.objects.isEmpty || !result.added.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(result.objects.enumerated()), id: \.element.id) { i, o in
-                        Button { highlighted = o.id; editing = .found(o.id) } label: {
-                            thingRow(number: i + 1, name: o.name, detail: units.dims(o.w, o.d, o.h),
-                                     photo: o.photo, category: o.category)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Shows its photo. You can rename it or remove it.")
-                        Hairline(inset: Space.m)
-                    }
-                    ForEach(result.added) { a in
-                        Button { editing = .added(a.id) } label: {
-                            thingRow(number: nil, name: a.name, detail: "Added by hand", photo: nil, category: a.category)
-                        }
-                        .buttonStyle(.plain)
-                        Hairline(inset: Space.m)
-                    }
-                }
-                .listGroup()
-            }
-            Button { editing = .new } label: { Label("Add something we missed", systemImage: "plus") }
-                .buttonStyle(.app(.primary, size: .compact))
-            Text("Small objects the scan can’t see, like boxes or a guitar, can also be added later from a photo.")
-                .textRole(.hint)
+    private func heading(_ title: String, _ line: String) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text(title).textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+            Text(line).textRole(.secondary)
         }
     }
 
-    private func thingRow(number: Int?, name: String, detail: String, photo: UIImage?, category: ItemCategory) -> some View {
-        HStack(spacing: Space.m) {
-            if let number {
-                NumberBadge(number: number, size: Size.tick)
-            } else {
-                Image(systemName: "hand.point.up.left").foregroundStyle(Color.iconNeutral)
-                    .frame(width: Size.tick).accessibilityHidden(true)
+    /// "Scan again" and "Back" sit where "Save as draft" does on other steps; the main button
+    /// names the step it leads to.
+    private var footer: some View {
+        VStack(spacing: Space.m) {
+            switch stage {
+            case .room:
+                Button("Scan again", action: onRescan).buttonStyle(.app(.neutral))
+                Button("Next: Check the objects") { stage = .objects }.buttonStyle(.app(.primary))
+            case .objects:
+                Button("Back to the room") { stage = .room }.buttonStyle(.app(.neutral))
+                Button("Next: Review") { onUse(finished) }.buttonStyle(.app(.primary))
             }
-            Group {
-                if let photo {
-                    Image(uiImage: photo).resizable().scaledToFill()
-                } else {
-                    CategoryGlyph(category: category, side: Size.thumbnail)
-                }
-            }
-            .frame(width: Size.thumbnail, height: Size.thumbnail)
-            .clipShape(RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous))
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Text(name).textRole(.bodyStrong)
-                Text(detail).textRole(.secondary)
-            }
-            Spacer()
-            RowChevron()
         }
-        .padding(.horizontal, Space.m)
-        .padding(.vertical, Space.s)
-        .frame(minHeight: Size.tapTarget + Space.s)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        .padding(.horizontal, Space.page)
+        .padding(.vertical, Space.m)
+        .barBackground()
     }
 
-    // MARK: Doors, closets and windows
+    /// The scan with the unticked objects left out and, in a shared room, whose each one is.
+    private var finished: ScanResult {
+        var final = result
+        final.objects = result.objects.filter { !unticked.contains($0.id) }.map { o in
+            var o = o
+            if hasOwners { o.owner = owner(of: o.id) }
+            return o
+        }
+        final.added = result.added.filter { !unticked.contains($0.id) }.map { a in
+            var a = a
+            if hasOwners { a.owner = owner(of: a.id) }
+            return a
+        }
+        return final
+    }
 
-    @ViewBuilder private func openings(_ proxy: ScrollViewProxy) -> some View {
+    // MARK: The room
+
+    @ViewBuilder private var roomStage: some View {
+        heading("Check the room",
+                "\(units.roomLength(result.shape.bounds.maxX)) × \(units.roomLength(result.shape.bounds.maxZ)), ceiling \(units.roomLength(result.heightCm))")
+        ScanPlanDrawing(result: result, selectedOpening: selectedOpening)
+            .padding(Space.m)
+            .card()
+        // The same editor as drawing by hand, starting from what the scan found.
+        Button { showEditor = true } label: {
+            HStack(spacing: Space.m) {
+                Text("Edit the room").textRole(.bodyStrong)
+                Spacer()
+                RowChevron()
+            }
+            .padding(.horizontal, Space.l)
+            .frame(minHeight: Size.row)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listGroup()
+
         if !result.shape.openings.isEmpty {
-            VStack(alignment: .leading, spacing: Space.m) {
-                Text("Doors, closets and windows").font(.cardTitle).accessibilityAddTraits(.isHeader)
-                Text("The scan can mistake a closet for a door. Tap one to find it on the plan, then say what it really is, or remove it.")
-                    .textRole(.secondary)
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text("Doors, closets and windows").textRole(.label)
+                    .accessibilityAddTraits(.isHeader)
                 VStack(spacing: 0) {
                     ForEach(Array(result.shape.openings.enumerated()), id: \.element.id) { i, o in
-                        VStack(alignment: .leading, spacing: Space.s) {
-                            Button {
-                                selectedOpening = selectedOpening == o.id ? nil : o.id
-                                if selectedOpening != nil { withAnimation { proxy.scrollTo(Self.planAnchor, anchor: .top) } }
-                            } label: {
-                                HStack(spacing: Space.m) {
-                                    Image(systemName: symbol(o.kind))
-                                        .foregroundStyle(o.id == selectedOpening ? Color.accent : Color.iconNeutral)
-                                        .frame(width: Size.iconColumn)
-                                        .accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: Space.xs) {
-                                        Text(o.kind.label).textRole(.bodyStrong)
-                                        Text("\(units.roomLength(o.width)) wide · wall \(o.edge + 1)").textRole(.secondary)
-                                    }
-                                    Spacer()
-                                    if o.id == selectedOpening {
-                                        Text("Shown on plan").font(.detailStrong).foregroundStyle(Color.accent)
-                                    }
-                                }
-                                .frame(minHeight: Size.tapTarget)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(o.id == selectedOpening ? .isSelected : [])
-                            HStack(spacing: Space.s) {
-                                FlowLayout(spacing: Space.s) {
-                                    ForEach(RoomShape.Opening.Kind.allCases, id: \.self) { kind in
-                                        AppChip(title: kind.label, isSelected: o.kind == kind) {
-                                            result.shape.openings[i].kind = kind
-                                            selectedOpening = o.id
-                                        }
-                                    }
+                        if i > 0 { Hairline(inset: Space.l) }
+                        Button {
+                            selectedOpening = o.id
+                            showOpening = true
+                        } label: {
+                            HStack(spacing: Space.m) {
+                                IconCircle(symbol: symbol(o.kind))
+                                VStack(alignment: .leading, spacing: Space.xs) {
+                                    Text(o.kind.label).textRole(.bodyStrong)
+                                    Text("\(units.roomLength(o.width)) wide, wall \(o.edge + 1)").textRole(.secondary)
                                 }
                                 Spacer()
-                                IconButton(symbol: "trash", label: "Remove this \(o.kind.label.lowercased())", role: .destructive) {
-                                    result.shape.openings.remove(at: i)
-                                    if selectedOpening == o.id { selectedOpening = nil }
-                                }
+                                RowChevron()
                             }
+                            .padding(.horizontal, Space.l)
+                            .padding(.vertical, Space.m)
+                            .frame(minHeight: Size.row)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, Space.m)
-                        .padding(.vertical, Space.s)
-                        if i < result.shape.openings.count - 1 { Hairline(inset: Space.m) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows it on the plan. You can say what it really is, or remove it.")
                     }
                 }
                 .listGroup()
             }
+        }
+    }
+
+    /// "What is it?": the scan can mistake a closet for a door.
+    private var openingSheet: some View {
+        let index = result.shape.openings.firstIndex { $0.id == selectedOpening }
+        return VStack(alignment: .leading, spacing: Space.l) {
+            Text("What is it?").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(Array(RoomShape.Opening.Kind.allCases.enumerated()), id: \.element) { n, kind in
+                    if n > 0 { Hairline() }
+                    Button {
+                        if let index { result.shape.openings[index].kind = kind }
+                        showOpening = false
+                    } label: {
+                        HStack(spacing: Space.m) {
+                            Text(kind.label).textRole(.bodyStrong)
+                            Spacer()
+                            if let index, result.shape.openings[index].kind == kind {
+                                Image(systemName: "checkmark").font(.button).foregroundStyle(Color.accent).accessibilityHidden(true)
+                            }
+                        }
+                        .frame(minHeight: Size.row)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Button(role: .destructive) {
+                if let index { result.shape.openings.remove(at: index) }
+                showOpening = false
+            } label: {
+                HStack(spacing: Space.m) {
+                    Image(systemName: "trash").accessibilityHidden(true)
+                    Text("Remove it")
+                }
+                .font(.bodyText)
+                .foregroundStyle(Color.danger)
+                .frame(maxWidth: .infinity, minHeight: Size.tapTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Spacer(minLength: 0)
+        }
+        .padding(Space.page)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appSheet()
+        .presentationDetents([.height(132 + 82 * 4)])
+    }
+
+    private var editorSheet: some View {
+        NavigationStack {
+            ScrollView {
+                ShapeEditor(shape: $result.shape, units: units, showsSummary: false, ceiling: $result.heightCm)
+                    .pagePadding()
+            }
+            .appSheet()
+            .appNavigation("Edit the room")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showEditor = false } } }
         }
     }
 
@@ -345,7 +371,210 @@ private struct ScanReview: View {
         }
     }
 
-    private func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+    // MARK: The objects
+
+    private var allIds: [UUID] { result.objects.map(\.id) + result.added.map(\.id) }
+
+    private func owner(of id: UUID) -> Owner { owners[id] ?? ownerChoices.first?.owner ?? .host }
+
+    /// Ticked for another owner: a tap moves it to the tab on screen. Otherwise a tap ticks or unticks.
+    private func toggle(_ id: UUID) {
+        if hasOwners, !unticked.contains(id), owner(of: id) != tab {
+            owners[id] = tab
+        } else if unticked.contains(id) {
+            unticked.remove(id)
+            if hasOwners { owners[id] = tab }
+        } else {
+            unticked.insert(id)
+        }
+    }
+
+    @ViewBuilder private var objectsStage: some View {
+        heading("Check the objects", "Uncheck anything that isn’t there. You can add photos later to find more.")
+        if !result.objects.isEmpty {
+            ScanPlanDrawing(result: result) { id in
+                if let id { editing = .found(id) }
+            }
+            .padding(Space.m)
+            .card()
+        }
+        HStack(spacing: Space.m) {
+            Text("\(allIds.count) \(allIds.count == 1 ? "object" : "objects")").textRole(.label).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button { showAdd = true } label: { Label("Add", systemImage: "plus") }
+                .font(.buttonCompact)
+                .foregroundStyle(Color.accent)
+                .frame(minHeight: Size.tapTarget)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add an object")
+        }
+        if hasOwners {
+            VStack(alignment: .leading, spacing: Space.s) {
+                SectionLabel("Select the ones that are")
+                HStack(spacing: Space.s) {
+                    ForEach(ownerChoices, id: \.owner) { choice in
+                        let count = allIds.filter { !unticked.contains($0) && owner(of: $0) == choice.owner }.count
+                        Button { tab = choice.owner } label: {
+                            HStack(spacing: Space.xs) {
+                                Text(choice.title).lineLimit(1).minimumScaleFactor(0.75)
+                                if count > 0 { Text("\(count)").opacity(0.75) }
+                            }
+                            .padding(.horizontal, -Space.s)
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(AppChipStyle(isSelected: tab == choice.owner))
+                        .accessibilityAddTraits(tab == choice.owner ? [.isSelected] : [])
+                    }
+                }
+            }
+        }
+        if !allIds.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(Array(result.objects.enumerated()), id: \.element.id) { i, o in
+                    if i > 0 { Hairline(inset: Space.l) }
+                    objectRow(id: o.id, number: i + 1, name: o.name, detail: units.dims(o.w, o.d, o.h),
+                              photo: o.photo, category: o.category) { editing = .found(o.id) }
+                }
+                ForEach(Array(result.added.enumerated()), id: \.element.id) { i, a in
+                    if i > 0 || !result.objects.isEmpty { Hairline(inset: Space.l) }
+                    objectRow(id: a.id, number: result.objects.count + i + 1, name: a.name,
+                              detail: a.photo == nil ? "Added by you" : "Added from a photo",
+                              photo: a.photo, category: a.category) { editing = .added(a.id) }
+                }
+            }
+            .listGroup()
+        }
+    }
+
+    /// Number (a tick once kept) · picture · name. The tick keeps or leaves out; the chevron edits.
+    private func objectRow(id: UUID, number: Int, name: String, detail: String, photo: UIImage?,
+                           category: ItemCategory, onEdit: @escaping () -> Void) -> some View {
+        let on = !unticked.contains(id)
+        let elsewhere = hasOwners && on && owner(of: id) != tab
+        return HStack(spacing: Space.m) {
+            Button { toggle(id) } label: {
+                Group {
+                    if on { TickBadge(isOn: true) } else { NumberBadge(number: number, size: Size.tick) }
+                }
+                .frame(minWidth: Size.tapTarget, minHeight: Size.tapTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(on ? "Leave out \(name)" : "Keep \(name)")
+            Button(action: onEdit) {
+                HStack(spacing: Space.m) {
+                    Group {
+                        if let photo {
+                            Image(uiImage: photo).resizable().scaledToFill()
+                        } else {
+                            CategoryGlyph(category: category, side: Size.thumbnail)
+                        }
+                    }
+                    .frame(width: Size.thumbnail, height: Size.thumbnail)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous))
+                    .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text(name).textRole(.bodyStrong).multilineTextAlignment(.leading)
+                        Text(detail).textRole(.secondary)
+                    }
+                    Spacer(minLength: Space.s)
+                    if elsewhere, let title = ownerChoices.first(where: { $0.owner == owner(of: id) })?.title {
+                        AppTag(kind: .neutral, text: title)
+                    }
+                    RowChevron()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows its photo. You can rename it or remove it.")
+        }
+        .padding(.leading, Space.s)
+        .padding(.trailing, Space.l)
+        .padding(.vertical, Space.s)
+        .frame(minHeight: Size.row)
+        .opacity(on && !elsewhere ? 1 : 0.5)
+    }
+
+    @ViewBuilder private func editSheet(_ target: Editing) -> some View {
+        switch target {
+        case .found(let id):
+            if let i = result.objects.firstIndex(where: { $0.id == id }) {
+                ScanThingSheet(title: "Object \(i + 1)", name: result.objects[i].name, category: result.objects[i].category,
+                               photo: result.objects[i].photo, plan: AnyView(ScanPlanDrawing(result: result, highlighted: id))) { edit in
+                    if let edit {
+                        result.objects[i].name = edit.name
+                        result.objects[i].category = edit.category
+                    } else {
+                        result.objects.remove(at: i)
+                    }
+                }
+            }
+        case .added(let id):
+            if let i = result.added.firstIndex(where: { $0.id == id }) {
+                ScanThingSheet(title: "Edit object", name: result.added[i].name, category: result.added[i].category,
+                               photo: result.added[i].photo, plan: nil) { edit in
+                    if let edit { result.added[i].name = edit.name; result.added[i].category = edit.category }
+                    else { result.added.remove(at: i) }
+                }
+            }
+        }
+    }
+}
+
+/// An object added from a photo of it: the picture, a name the app suggests, and Add.
+private struct ScanAddSheet: View {
+    let picture: UIImage
+    var onAdd: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xl) {
+            Text("Add an object").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+            HStack(alignment: .bottom, spacing: Space.l) {
+                Image(uiImage: picture).resizable().scaledToFill()
+                    .frame(width: Size.thumbnailLarge + Space.m, height: Size.thumbnailLarge + Space.m)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.thumb, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s) {
+                    SectionLabel("Name")
+                    TextField("", text: $name)
+                        .textFieldStyle(.app)
+                        .submitLabel(.done)
+                        .focused($focused)
+                        .onSubmit(add)
+                        .accessibilityLabel("Name")
+                }
+            }
+            Button("Add", action: add)
+                .buttonStyle(.app(.primary))
+                .disabled(trimmed.isEmpty)
+            Spacer(minLength: 0)
+        }
+        .padding(Space.page)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appSheet()
+        // Tall enough that the keyboard doesn't cover Add.
+        .presentationDetents([.fraction(0.75)])
+        .task {
+            // The photo suggests a name; it stays editable.
+            if let found = try? await PhotoDetector.detect(in: picture),
+               let best = found.filter({ !$0.name.isEmpty }).max(by: { $0.box.width * $0.box.height < $1.box.width * $1.box.height }),
+               trimmed.isEmpty {
+                name = best.name
+            }
+            focused = true
+        }
+    }
+
+    private func add() {
+        guard !trimmed.isEmpty else { return }
+        onAdd(trimmed)
+        dismiss()
+    }
 }
 
 /// The scanned floor plan: things numbered like the list, one highlighted, one opening ringed.

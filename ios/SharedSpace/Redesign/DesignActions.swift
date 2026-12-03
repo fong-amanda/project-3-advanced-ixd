@@ -124,6 +124,12 @@ enum DesignActions {
         return snapshot(design, named: "Version \(n)", room: room, existing: existing, sync: sync)
     }
 
+    /// "Save", with the name typed for it.
+    @discardableResult
+    static func saveVersion(of design: Design, named name: String, room: Room, existing: [Design], sync: SyncEngine) -> Design {
+        snapshot(design, named: name, room: room, existing: existing, sync: sync)
+    }
+
     /// "Share plan with Alex": locks a copy (unless it's already locked) and points the room at it.
     @discardableResult
     static func share(_ design: Design, room: Room, existing: [Design], sync: SyncEngine) -> Design {

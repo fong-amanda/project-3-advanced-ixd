@@ -88,7 +88,7 @@ enum ItemStatus: String, Codable, CaseIterable, Sendable {
     var shortLabel: String {
         switch self {
         case .undecided: "Undecided"
-        case .keep: "Keep"
+        case .keep: "Keep here"
         case .keepMove: "Keep, move it"
         case .sendToOwner: "Send"
         case .letGo: "Donate or sell"
