@@ -314,6 +314,21 @@ begin
   update room_members set archived = p_archived where room_id = p_room and user_id = auth.uid();
 end $$;
 
+-- The person's own name, the same in every room they're in: as host, as guest, and on their
+-- membership rows. The host names the guest when inviting; the guest can correct it here.
+create or replace function public.set_my_name(p_name text)
+returns void language plpgsql security definer set search_path = public as $$
+declare n text := btrim(coalesce(p_name, ''));
+begin
+  if auth.uid() is null then raise exception 'not_signed_in'; end if;
+  if n = '' or length(n) > 40 then raise exception 'bad_name'; end if;
+  update rooms set host_name = n, updated_at = now()
+   where host_user_id = auth.uid() and host_name is distinct from n;
+  update rooms set guest_name = n, updated_at = now()
+   where guest_user_id = auth.uid() and guest_name is distinct from n;
+  update room_members set display_name = n where user_id = auth.uid();
+end $$;
+
 -- Delete a room and everything in it, for everyone (host only). Removing the row cascades to
 -- room_members, items, designs and design_placements, and frees the room code. The app removes the
 -- room's Storage files first (see rooms_files_delete). Deleting a room that is already gone is a no-op.

@@ -1,6 +1,8 @@
 import SwiftUI
 
-/// Enter a five-letter code (or arrive from an invite link), confirm your name, join as the guest.
+/// Enter a five-letter code (or arrive from an invite link) and join as the guest. The person who
+/// shared the room already named you, so you join with that name (and can change it later on the
+/// People tab). Only a room shared without a name asks for one.
 struct JoinRoomSheet: View {
     var onJoined: (UUID) -> Void
 
@@ -8,6 +10,7 @@ struct JoinRoomSheet: View {
     @Environment(SyncEngine.self) private var sync
     @State private var code: String
     @State private var peek: RoomPeek?
+    /// Only used when the host didn't name the guest.
     @State private var name = Identity.name
     @State private var error: String?
     @State private var busy = false
@@ -89,18 +92,20 @@ struct JoinRoomSheet: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
-                VStack(alignment: .leading, spacing: Space.s) {
-                    SectionLabel("Your first name")
-                    TextField("Your name", text: $name, prompt: Text("Your name").foregroundStyle(Color.textSecondary))
-                        .textContentType(.givenName)
-                        .textFieldStyle(.app)
+                if Self.givenName(peek) == nil {
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        SectionLabel("Your first name")
+                        TextField("Your name", text: $name, prompt: Text("Your name").foregroundStyle(Color.textSecondary))
+                            .textContentType(.givenName)
+                            .textFieldStyle(.app)
+                    }
                 }
                 if let error { Text(error).textRole(.error) }
                 Button { Task { await join(peek) } } label: {
                     if busy { ProgressView() } else { Text("Join the room") }
                 }
                 .buttonStyle(.app)
-                .disabled(name.trimmed.isEmpty || busy)
+                .disabled(joinName(peek).isEmpty || busy)
                 Button("Use a different code") { self.peek = nil; code = "" }
                     .buttonStyle(.app(.primary, size: .compact))
             }
@@ -115,9 +120,7 @@ struct JoinRoomSheet: View {
         busy = true
         defer { busy = false }
         do {
-            let result = try await sync.peekRoom(code: code)
-            if name.trimmed.isEmpty, let guest = result.guestName { name = guest }
-            peek = result
+            peek = try await sync.peekRoom(code: code)
         } catch {
             self.error = SyncError.describe(error)
         }
@@ -127,11 +130,19 @@ struct JoinRoomSheet: View {
         busy = true
         defer { busy = false }
         do {
-            let id = try await sync.joinRoom(code: code, name: name.trimmed)
+            let id = try await sync.joinRoom(code: code, name: joinName(peek))
             dismiss()
             onJoined(id)
         } catch {
             self.error = SyncError.describe(error)
         }
     }
+
+    /// The name the host gave the guest, if any.
+    private static func givenName(_ peek: RoomPeek) -> String? {
+        let n = (peek.guestName ?? "").trimmed
+        return n.isEmpty ? nil : n
+    }
+
+    private func joinName(_ peek: RoomPeek) -> String { Self.givenName(peek) ?? name.trimmed }
 }

@@ -288,6 +288,25 @@ final class SyncEngine {
         return id
     }
 
+    /// Renames the person on this phone everywhere: this phone's name (used for new rooms and
+    /// "here now"), and their name in every room they host or joined, for both people.
+    func setMyName(_ name: String) async throws {
+        let name = name.trimmed
+        guard !name.isEmpty else { return }
+        if let client = Backend.client {
+            if !isSignedIn { await start() }
+            try await client.rpc("set_my_name", params: ["p_name": name]).retry(enabled: false).execute()
+        }
+        Identity.name = name
+        for room in fetchAll(Room.self) {
+            if room.hostUserId == userId { room.hostName = name }
+            if room.guestUserId == userId { room.guestName = name }
+        }
+        persist()
+        // "Here now" on the other phone shows the new name too.
+        if let ch = channel { try? await ch.track(PresenceState(userId: userId, name: name)) }
+    }
+
     func setLike(_ design: Design, liked: Bool, as role: Role) {
         if role == .host { design.hostLikes = liked } else { design.guestLikes = liked }
         persist()
@@ -869,6 +888,7 @@ enum SyncError: LocalizedError {
     static func describe(_ error: Error) -> String {
         let text = "\(error)"
         if text.contains("room_not_found") { return "We couldn’t find that room. Check the code and try again." }
+        if text.contains("bad_name") { return "Names can be 1 to 40 characters." }
         if text.contains("room_full") { return "Someone else has already joined this room. Ask the person who shared it." }
         if isOffline(error) { return offline }
         if (error as? URLError) != nil { return "Couldn’t reach the sharing server. Changes will sync when it’s back." }
