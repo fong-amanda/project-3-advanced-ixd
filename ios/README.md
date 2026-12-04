@@ -29,8 +29,7 @@ You'll need a Mac with **Xcode 16** or later (free from the App Store; open it o
 8. **Trust yourself as a developer** the first time the app opens: on the iPhone, go to Settings › General › **VPN & Device Management**, tap your Apple ID under **Developer App**, and tap **Trust**. The phone must be online for this, and a VPN can block it, so turn any VPN off first. Then open Shared Space from your home screen and allow camera access when asked.
 
 ## What's faked
-- **Live AR view of a design in the room:** [not built yet]
-- **Furniture catalogue, prices and store links:** [not built yet]
+- **Furniture catalogue and store links:** Implemented with a limited sample dataset (scope approved by instructors).
 
 ## Change log
 1. People said sort vs repurpose feel like two apps; testers wanted the Sort tab only when the room has things in it.
