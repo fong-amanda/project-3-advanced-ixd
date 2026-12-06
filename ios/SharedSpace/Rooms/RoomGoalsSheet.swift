@@ -39,10 +39,10 @@ struct RoomGoalsSheet: View {
                         .accessibilityAddTraits(.isHeader)
                     GoalPicker(sort: $sort, plan: $plan)
                     if none {
-                        NoteBar(text: "A room needs at least one goal. If you’re finished with this room, you can archive it instead. Archiving hides it, and you can bring it back anytime.",
-                                symbol: "info.circle", tone: .warning)
+                        NoteBar(text: "A room needs at least one goal.", symbol: "info.circle", tone: .warning)
                         Button { archive() } label: { Label("Archive this room", systemImage: "archivebox") }
                             .buttonStyle(.app(.neutral))
+                        Text("You can find it in Archived.").textRole(.hint)
                     } else {
                         Text("Turning a goal off only hides it. Your items, decisions and layouts are kept, and come back when you turn it on again.")
                             .textRole(.hint)

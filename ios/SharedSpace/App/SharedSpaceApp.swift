@@ -55,6 +55,8 @@ struct SharedSpaceApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await sync.refresh() } }
+                    // Leaving the app ends any "Deleted … Undo": the delete goes through.
+                    if phase == .background { sync.commitPendingDelete() }
                 }
         }
     }

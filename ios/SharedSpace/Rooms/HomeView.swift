@@ -14,12 +14,12 @@ struct HomeView: View {
                 #if DEBUG
                 if !sync.isShared { LocalOnlyNotice() }
                 #endif
-                if active.isEmpty && drafts.isEmpty {
+                if active.isEmpty && shownDrafts.isEmpty {
                     emptyState
                 } else {
                     LazyVStack(spacing: Space.l) {
                         // Setups saved part-way, newest first. Tapping one carries on from where it stopped.
-                        ForEach(drafts) { draft in draftCard(draft) }
+                        ForEach(shownDrafts) { draft in draftCard(draft) }
                         ForEach(Array(active.enumerated()), id: \.element.id) { i, room in
                             card(room, tint: Theme.roomTints[i % Theme.roomTints.count])
                         }
@@ -40,6 +40,13 @@ struct HomeView: View {
         .undoBanner(Bindable(router).archiveUndo, text: "Room archived") { undo in
             guard let room = rooms.first(where: { $0.id == undo.roomId }) else { return }
             withMotion(reduceMotion: reduceMotion) { sync.setArchived(room, false) }
+        }
+        // "Draft deleted. Undo": the draft's files go only once the banner has gone.
+        .undoBanner(Binding(get: { draftUndo }, set: { new in
+            if new == nil { finishDeletingDraft() }
+            draftUndo = new
+        }), text: "Draft deleted") { undo in
+            withMotion(reduceMotion: reduceMotion) { _ = hiddenDrafts.remove(undo.draftId) }
         }
         .appNavigation("Rooms", large: true)
         .toolbar {
@@ -64,6 +71,31 @@ struct HomeView: View {
     @State private var showDesignSystem = false
     @State private var showArchived = false
     @State private var drafts: [SetupDraft] = []
+    /// Drafts deleted while "Draft deleted. Undo" shows.
+    @State private var hiddenDrafts: Set<UUID> = []
+    @State private var draftUndo: DraftUndo?
+
+    struct DraftUndo: Equatable {
+        let id = UUID()
+        let draftId: UUID
+    }
+
+    private var shownDrafts: [SetupDraft] { drafts.filter { !hiddenDrafts.contains($0.id) } }
+
+    private func deleteDraft(_ draft: SetupDraft) {
+        finishDeletingDraft()
+        router.archiveUndo = nil
+        withMotion(reduceMotion: reduceMotion) { _ = hiddenDrafts.insert(draft.id) }
+        draftUndo = DraftUndo(draftId: draft.id)
+    }
+
+    /// The banner has gone without Undo: delete the draft's files for good.
+    private func finishDeletingDraft() {
+        guard let undo = draftUndo, hiddenDrafts.contains(undo.draftId) else { return }
+        SetupDrafts.delete(undo.draftId)
+        hiddenDrafts.remove(undo.draftId)
+        drafts = SetupDrafts.all()
+    }
 
     /// A draft looks like a room card that says "Draft". Touch and hold to delete it.
     private func draftCard(_ draft: SetupDraft) -> some View {
@@ -72,14 +104,14 @@ struct HomeView: View {
             router.showNewRoom = true
         } label: {
             RoomCard(name: draft.roomName.trimmingCharacters(in: .whitespaces).isEmpty ? "New room" : draft.roomName,
-                     plannedUse: "", status: "Draft", image: SetupDrafts.firstPhoto(draft))
+                     plannedUse: "", status: "", image: SetupDrafts.firstPhoto(draft), tag: "Draft")
         }
         .buttonStyle(PressableStyle())
         .contextMenu {
-            Button("Delete draft", systemImage: "trash", role: .destructive) {
-                SetupDrafts.delete(draft.id)
-                drafts = SetupDrafts.all()
-            }
+            Button("Delete draft", systemImage: "trash", role: .destructive) { deleteDraft(draft) }
+        }
+        .accessibilityActions {
+            Button("Delete draft") { deleteDraft(draft) }
         }
         .accessibilityHint("Continues setting up this room")
     }
@@ -205,8 +237,7 @@ struct HomeView: View {
             .accessibilityValue(showArchived ? "Expanded" : "Collapsed")
             .accessibilityHint("Rooms you archived. Only you see them as archived.")
             if showArchived {
-                Text("Only hidden for you. Everything in them is kept. To unarchive a room, tap its ⋯ button or touch and hold it.")
-                    .textRole(.hint)
+                Text("Only hidden for you.").textRole(.hint)
                 LazyVStack(spacing: Space.l) {
                     ForEach(archived) { room in card(room, tint: .brown) }
                 }

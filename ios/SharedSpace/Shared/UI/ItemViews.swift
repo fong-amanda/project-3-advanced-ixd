@@ -47,6 +47,9 @@ enum ItemPhotos {
 
     static func hasLocalFile(_ item: Item) -> Bool { FileStore.exists(localURL(item)) }
 
+    /// The item has a photo of its own (not just its icon or a crop of a room photo).
+    static func hasOwnPhoto(_ item: Item) -> Bool { item.photoPath != nil || item.photoUploadPending }
+
     static func image(of item: Item) -> UIImage? {
         // Reading these makes a view redraw when a photo is saved or downloaded.
         _ = item.photoCachedAt

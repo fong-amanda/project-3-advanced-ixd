@@ -146,6 +146,14 @@ struct RootView: View {
         } message: { notice in
             Text(notice.message)
         }
+        // Removed from a room by its host (or the room was deleted): it's gone from Home, and this says why.
+        .alert("You no longer have access to this room", isPresented: Binding(get: { sync.lostAccess != nil },
+                                                                             set: { if !$0 { sync.lostAccess = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("“\(sync.lostAccess ?? "")” has been removed from this phone.")
+        }
+        .onChange(of: sync.lostAccess) { _, name in if name != nil { router.closeRoom() } }
         .alert("Couldn’t save the photo", isPresented: Binding(get: { sync.photoSaveError != nil },
                                                              set: { if !$0 { sync.photoSaveError = nil } })) {
             Button("OK", role: .cancel) {}
@@ -211,6 +219,12 @@ struct RoomView: View {
                       selection: $router.roomTab)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
         }
+        // "Deleted Chair. Undo", above the tab bar. The delete reaches the other phone only once it's gone.
+        .undoBanner(Binding(get: { sync.pendingDelete }, set: { if $0 == nil { sync.commitPendingDelete() } }),
+                    text: "Deleted \(sync.pendingDelete?.name ?? "it")", calm: true, bottomInset: barHeight) { _ in
+            sync.undoPendingDelete()
+        }
+        .onDisappear { sync.commitPendingDelete() }
         .onChange(of: tabs) { keepTabVisible() }
         .sheet(item: $session.addItem) { request in
             AddItemSheet(room: room, pin: request.pin, photo: request.photo)
@@ -218,7 +232,7 @@ struct RoomView: View {
         .sheet(isPresented: $session.showSettings) { RoomSettingsSheet(room: room) }
         .sheet(isPresented: $session.showGoals) { RoomGoalsSheet(room: room) }
         .fullScreenCover(isPresented: $session.showScan) {
-            ScanFlowView { result, captured in
+            ScanFlowView(onEnterByHand: { session.showSettings = true }) { result, captured in
                 ScanActions.apply(result, captured: captured, to: room, items: items, sync: sync)
                 sync.activity = ActivityEvent(text: ScanCopy.found(result.objects.count), symbol: "viewfinder", status: nil)
             }

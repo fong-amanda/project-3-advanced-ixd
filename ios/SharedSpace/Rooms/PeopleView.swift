@@ -13,6 +13,11 @@ struct PeopleView: View {
     @State private var showInvite = false
     @State private var copied = false
     @State private var showMyName = false
+    @State private var confirmRemoveGuest = false
+    @State private var guestOptions = false
+    /// Chosen in the guest's sheet: confirm once that sheet has gone.
+    @State private var removeChosen = false
+    @State private var working = false
 
     init(room: Room) {
         self.room = room
@@ -22,6 +27,8 @@ struct PeopleView: View {
     private var context: RoomContext { session.context(room, userId: sync.userId) }
     private var isHost: Bool { context.realRole == .host }
     private var guest: String { room.name(of: .guest) }
+    /// The host can remove the other person (not while viewing as them).
+    private var canManageGuest: Bool { isHost && room.hasGuest && !session.previewAsGuest }
 
     var body: some View {
         ScrollView {
@@ -31,10 +38,10 @@ struct PeopleView: View {
                 if showsInviteCard { inviteCard }
 
                 VStack(spacing: Space.xs) {
-                    personRow(.host)
+                    tappableRow(.host)
                     if room.hasGuest {
                         Hairline(inset: Space.l + Size.avatar + Space.m)
-                        personRow(.guest)
+                        tappableRow(.guest)
                     }
                 }
                 .listGroup()
@@ -75,6 +82,7 @@ struct PeopleView: View {
                         .buttonStyle(.app(.neutral, size: .compact))
                     }
                     .accessibilityHint("Anyone with this code can join as the second person")
+                    .onChange(of: room.code) { copied = false }
                 } else {
                     Label("Sharing is off in this build, so the room stays on this iPhone.", systemImage: "icloud.slash")
                         .textRole(.secondary)
@@ -82,12 +90,17 @@ struct PeopleView: View {
 
                 // Rows that open something. While viewing as the other person the page is what
                 // they'd see; the banner on top switches back.
-                if !session.previewAsGuest {
+                if !session.previewAsGuest && isHost && (room.hasGuest || sync.isShared) {
                     VStack(spacing: 0) {
-                        linkRow("Change my name") { showMyName = true }
-                        if isHost && room.hasGuest {
-                            Hairline(inset: Space.l)
+                        if room.hasGuest {
                             linkRow("View as \(guest)") { session.previewAsGuest = true }
+                        }
+                        // For an invite that went to the wrong person: the old code and link stop working.
+                        if sync.isShared {
+                            if room.hasGuest { Hairline(inset: Space.l) }
+                            linkRow("Get a new code") { Task { await newCode() } }
+                                .disabled(working)
+                                .accessibilityHint("The old code and invite link stop working")
                         }
                     }
                     .listGroup()
@@ -103,12 +116,79 @@ struct PeopleView: View {
         }
         .sheet(isPresented: $showInvite) { InviteSheet(room: room, items: items) }
         .sheet(isPresented: $showMyName) { MyNameSheet(current: room.name(of: context.realRole)) }
+        // Tapping the other person: a choice sheet like "Add a room". The confirmation follows it.
+        .sheet(isPresented: $guestOptions, onDismiss: {
+            if removeChosen { removeChosen = false; confirmRemoveGuest = true }
+        }) { guestSheet }
+        .sheet(isPresented: $confirmRemoveGuest) {
+            ConfirmSheet(title: "Remove \(guest)?",
+                         message: "They’ll lose access to this room and its photos.",
+                         confirmTitle: "Remove from room") {
+                confirmRemoveGuest = false
+                Task { await removeGuest() }
+            } onCancel: { confirmRemoveGuest = false }
+        }
         .onAppear {
             if session.showInviteOnPeople {
                 session.showInviteOnPeople = false
                 if sync.isShared { showInvite = true }
             }
         }
+    }
+
+    // MARK: Remove and new code
+
+    /// The other person's name, then one row: remove them from the room.
+    private var guestSheet: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            Text(guest).textRole(.screenTitle).accessibilityAddTraits(.isHeader)
+            Button {
+                removeChosen = true
+                guestOptions = false
+            } label: {
+                HStack(spacing: Space.m) {
+                    IconCircle(symbol: "person.badge.minus", tone: .brick)
+                    Text("Remove \(guest) from room").font(TextRole.bodyStrong.font).foregroundStyle(Color.danger)
+                    Spacer()
+                    RowChevron()
+                }
+                .padding(.vertical, Space.m)
+                .frame(minHeight: Size.row + Space.l)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(Space.page)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fittedSheet()
+    }
+
+    /// Removes the guest on the server (they lose access) and gives the room a new code.
+    private func removeGuest() async {
+        let name = guest
+        working = true
+        defer { working = false }
+        do {
+            try await sync.removeGuest(from: room)
+            sync.activity = ActivityEvent(text: "Removed \(name). The room has a new code.", symbol: "person.badge.minus", status: nil)
+        } catch {
+            router.notice = Router.Notice(title: "Couldn’t remove \(name)", message: problem(error, doing: "remove them"))
+        }
+    }
+
+    private func newCode() async {
+        working = true
+        defer { working = false }
+        do {
+            try await sync.newRoomCode(for: room)
+            sync.activity = ActivityEvent(text: "New code \(room.code). The old one no longer works.", symbol: "key", status: nil)
+        } catch {
+            router.notice = Router.Notice(title: "Couldn’t get a new code", message: problem(error, doing: "get a new code"))
+        }
+    }
+
+    private func problem(_ error: Error, doing: String) -> String {
+        SyncError.isOffline(error) ? "You’re offline. Try again to \(doing) once you’re back online." : SyncError.describe(error)
     }
 
     // MARK: Invite
@@ -181,7 +261,27 @@ struct PeopleView: View {
         .buttonStyle(.plain)
     }
 
-    private func personRow(_ role: Role) -> some View {
+    /// Your own row opens "Your name"; the host's tap on the other person opens their options.
+    /// Rows that open something get a chevron. While viewing as the other person, nothing opens.
+    @ViewBuilder private func tappableRow(_ role: Role) -> some View {
+        let isMe = role == context.realRole
+        if session.previewAsGuest {
+            personRow(role)
+        } else if isMe {
+            Button { showMyName = true } label: { personRow(role, opens: true) }
+                .buttonStyle(.plain)
+                .accessibilityHint("Change your name")
+        } else if role == .guest && canManageGuest {
+            Button { guestOptions = true } label: { personRow(role, opens: true) }
+                .buttonStyle(.plain)
+                .disabled(working)
+                .accessibilityHint("Options for \(guest), like removing them from the room")
+        } else {
+            personRow(role)
+        }
+    }
+
+    private func personRow(_ role: Role, opens: Bool = false) -> some View {
         let name = room.name(of: role)
         let isMe = role == context.realRole
         let userId = role == .host ? room.hostUserId : room.guestUserId
@@ -193,9 +293,11 @@ struct PeopleView: View {
                 Text(statusLine(role, isMe: isMe)).textRole(.secondary)
             }
             Spacer()
+            if opens { RowChevron() }
         }
         .padding(.horizontal, Space.l)
         .padding(.vertical, Space.m)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
@@ -262,6 +364,9 @@ struct MyNameSheet: View {
                         .textContentType(.givenName)
                         .textFieldStyle(.app)
                         .submitLabel(.done)
+                        .onSubmit { if canSave { Task { await save() } } }
+                        // The server takes up to 40 characters.
+                        .onChange(of: name) { _, new in if new.count > 40 { name = String(new.prefix(40)) } }
                     Text("Changes your name in every room you’re in, for everyone in them.").textRole(.hint)
                 }
                 if let error { Text(error).textRole(.error) }
@@ -269,7 +374,7 @@ struct MyNameSheet: View {
                     if busy { ProgressView() } else { Text("Save name") }
                 }
                 .buttonStyle(.app)
-                .disabled(name.trimmed.isEmpty || name.trimmed == current || busy)
+                .disabled(!canSave)
             }
             .padding(Space.page)
             .fittedSheet(extra: sheetNavBarHeight)
@@ -278,6 +383,9 @@ struct MyNameSheet: View {
             .onAppear { name = current }
         }
     }
+
+    /// Not empty (spaces don't count), and different from the current name.
+    private var canSave: Bool { !name.trimmed.isEmpty && name.trimmed != current && !busy }
 
     private func save() async {
         busy = true
@@ -382,6 +490,7 @@ struct InviteSheet: View {
                         HStack(spacing: Space.m) { sendButton; copyButton }
                         VStack(spacing: Space.s) { sendButton; copyButton }
                     }
+                    Text("Sent it to the wrong person? You can get a new code anytime from People.").textRole(.hint)
                 }
                 .padding(Space.page)
             }

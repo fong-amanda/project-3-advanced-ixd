@@ -44,8 +44,6 @@ struct ItemsView: View {
     @State private var movedOn: Set<UUID> = []
     /// Fading out before they're taken out of the list.
     @State private var fading: Set<UUID> = []
-    /// The thing just deleted, for "Item deleted. Undo".
-    @State private var justDeleted: Item?
     /// The decision just made, for "Marked “Keep”. Undo".
     @State private var decisionBanner: DecisionUndo?
     /// Row positions on screen, so changes above or inside a row don't move the rows being read.
@@ -285,9 +283,6 @@ struct ItemsView: View {
                 .padding(.horizontal, Space.page).padding(.vertical, Space.s)
                 .barBackground()
             }
-        }
-        .undoBanner($justDeleted, text: "Item deleted", calm: true) { item in
-            SortActions.restore(item, sync: sync)
         }
         .undoBanner($decisionBanner, text: decisionBanner?.text ?? "", calm: true) { record in
             guard let item = items.first(where: { $0.id == record.itemId }) else { return }
@@ -560,7 +555,6 @@ struct ItemsView: View {
     /// and, with "Hide decided" on, the previous decided rows go now that the person has moved on.
     private func decided(_ record: DecisionUndo) {
         sync.lastDecision = nil
-        justDeleted = nil
         decisionBanner = record
         if session.hideDecidedItems {
             hide(pendingHide.subtracting([record.itemId]), keeping: record.itemId)
@@ -577,7 +571,6 @@ struct ItemsView: View {
         pendingHide.remove(item.id)
         if selectedId == item.id { selectedId = nil }
         decisionBanner = nil
-        justDeleted = item
     }
 
     // MARK: Stable list
@@ -942,7 +935,7 @@ struct AddPhotoMenu: View {
         .menuStyle(.button)
         .buttonStyle(.app(.primary, size: .compact))
         .photoLibraryImport(isPresented: $showLibrary, onPick: onPick)
-        .fullScreenCover(isPresented: $showCamera) { CameraPicker(onPick: onPick).ignoresSafeArea() }
+        .fullScreenCover(isPresented: $showCamera) { CameraCapture(onPick: onPick) }
     }
 }
 
@@ -1124,6 +1117,9 @@ struct SortView: View {
     @State private var placingId = UUID()
     @State private var naming: NewPin?
     @State private var showSummary = false
+    /// "Add a photo of Table": the object, while its photo is chosen and cropped.
+    @State private var photoFor: Item?
+    @State private var showItemPhoto = false
 
     /// The list an object was opened from, so "Save and next" walks the same list.
     struct Opened: Identifiable {
@@ -1223,7 +1219,11 @@ struct SortView: View {
         .sheet(isPresented: $showSummary) {
             SortSummarySheet(items: relevant, room: room, me: me) { router.roomTab = room.planEnabled ? .plan : .room }
         }
-        .photoSourcePicker(isPresented: $showPhotoSources) { image in addPhoto(image) }
+        .photoSourcePicker(isPresented: $showPhotoSources, cameraAlternative: addByHand) { image in addPhoto(image) }
+        .itemPhotoPicker(isPresented: $showItemPhoto) { image in
+            if let item = photoFor { sync.setPhoto(image, for: item) }
+            photoFor = nil
+        }
         .onChange(of: openCount) { old, new in
             if old > 0 && new == 0 && !relevant.isEmpty { showSummary = true }
         }
@@ -1592,18 +1592,23 @@ struct SortView: View {
                 ItemThumb(item: item)
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Text(item.name).textRole(.bodyStrong).multilineTextAlignment(.leading)
-                    if item.isDecided {
-                        StatusTag(item: item, room: room, me: me)
-                    } else if item.askBy == me {
-                        Text("Asked \(room.name(of: me.other))").textRole(.secondary)
-                    } else if SortRules.isAskedOf(item, me: me), let by = item.askBy {
-                        Text("\(room.name(of: by)) asked you").textRole(.secondary)
+                    // The status tag comes first and never shrinks; the owner tag goes beside it
+                    // when there's room, otherwise on the line under it.
+                    FlowLayout(spacing: Space.xs) {
+                        if item.isDecided {
+                            StatusTag(item: item, room: room, me: me)
+                        } else if item.askBy == me {
+                            Text("Asked \(room.name(of: me.other))").textRole(.secondary)
+                        } else if SortRules.isAskedOf(item, me: me), let by = item.askBy {
+                            Text("\(room.name(of: by)) asked you").textRole(.secondary)
+                        }
+                        if let owner = SortRules.ownerLabel(item, room: room, me: me) {
+                            AppTag(kind: .neutral, text: owner)
+                        }
                     }
                 }
-                Spacer(minLength: Space.s)
-                if let owner = SortRules.ownerLabel(item, room: room, me: me) {
-                    AppTag(kind: .neutral, text: owner)
-                }
+                .layoutPriority(1)
+                Spacer(minLength: 0)
                 if !selecting { RowChevron() }
             }
             .padding(.horizontal, Space.l)
@@ -1614,6 +1619,26 @@ struct SortView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(SortRules.accessibilityName(item, room: room))
         .accessibilityAddTraits(selecting && selectedIds.contains(item.id) ? [.isSelected] : [])
+        .contextMenu {
+            if !selecting && SortActions.canRemove(item, context: context) {
+                Button("Delete", systemImage: "trash", role: .destructive) { delete(item) }
+            }
+        }
+        .accessibilityActions {
+            if !selecting && SortActions.canRemove(item, context: context) {
+                Button("Delete") { delete(item) }
+            }
+        }
+        // "Add photo" on the thumbnail of an object shown with its icon. Outside the row's button,
+        // so it can be tapped on its own.
+        .overlay(alignment: .leading) {
+            if !selecting, canAddPhoto(item), !item.hasPin {
+                Color.clear
+                    .frame(width: Size.thumbnail, height: Size.thumbnail)
+                    .addPhotoBadge(true, name: item.name) { photoFor = item; showItemPhoto = true }
+                    .padding(.leading, Space.l + Size.tick + Space.m)
+            }
+        }
         // Tapping the tick of a decided object clears its decision, so it goes back to be decided.
         .overlay(alignment: .leading) {
             if !selecting, item.isDecided, !context.readOnly, SortRules.canDecide(item, as: me, in: room) {
@@ -1630,6 +1655,16 @@ struct SortView: View {
                 .accessibilityLabel("Clear decision for \(item.name)")
             }
         }
+    }
+
+    /// No photo of its own yet, and this person may add one (not while previewing a joined guest).
+    private func canAddPhoto(_ item: Item) -> Bool {
+        !context.readOnly && !ItemPhotos.hasOwnPhoto(item) && !sync.isLoadingPhoto(of: item)
+    }
+
+    private func delete(_ item: Item) {
+        selectedIds.remove(item.id)
+        withAnimation { SortActions.remove(item, sync: sync) }
     }
 
     private func tapRow(_ item: Item) {
@@ -1845,7 +1880,12 @@ struct SortView: View {
             }
             .padding(Space.page)
         }
-        .addSheet("Add items", isPresented: $showAddItems, extras: emptyRows) { image in addPhoto(image) }
+        .addSheet("Add items", isPresented: $showAddItems, extras: emptyRows, cameraAlternative: addByHand) { image in addPhoto(image) }
+    }
+
+    /// With the camera off, a room photo can't be taken: add the objects by hand instead.
+    private var addByHand: AddSheetRow {
+        AddSheetRow(title: "Add items by hand", symbol: "square.and.pencil") { session.addItem = AddItemRequest() }
     }
 
     private var emptyRows: [AddSheetRow] {
@@ -1873,6 +1913,7 @@ struct SortObjectSheet: View {
     @State private var renaming = false
     @State private var confirmRemove = false
     @State private var showAddGuest = false
+    @State private var choosingPhoto = false
     @FocusState private var nameFocused: Bool
 
     private var position: Int { min(max(index ?? start, 0), queue.count - 1) }
@@ -1943,9 +1984,9 @@ struct SortObjectSheet: View {
                          message: "Use this for objects that aren’t really here.",
                          confirmTitle: "Remove") {
                 confirmRemove = false
-                let next = nextIndex
+                // Closes, so "Deleted Chair. Undo" can be seen.
                 SortActions.remove(item, sync: sync)
-                if let next { index = next } else { dismiss() }
+                dismiss()
             } onCancel: { confirmRemove = false }
         }
     }
@@ -1955,6 +1996,7 @@ struct SortObjectSheet: View {
     private var header: some View {
         HStack(alignment: .center, spacing: Space.l) {
             ItemThumb(item: item, size: Size.thumbnailLarge)
+                .addPhotoBadge(canAddPhoto, name: item.name) { choosingPhoto = true }
             VStack(alignment: .leading, spacing: Space.xs) {
                 if renaming {
                     TextField("", text: $name)
@@ -1984,8 +2026,38 @@ struct SortObjectSheet: View {
                     }
                 }
                 Text("Object \(numbers[item.id] ?? position + 1)").textRole(.secondary)
+                photoButtons
             }
             Spacer(minLength: 0)
+        }
+        .itemPhotoPicker(isPresented: $choosingPhoto) { image in sync.setPhoto(image, for: item) }
+    }
+
+    /// No photo of its own yet, and this person may add one.
+    private var canAddPhoto: Bool { !context.readOnly && !ItemPhotos.hasOwnPhoto(item) && !sync.isLoadingPhoto(of: item) }
+
+    /// "Add photo" for an object without one; "Change photo" and "Remove photo" for the host.
+    @ViewBuilder private var photoButtons: some View {
+        if canAddPhoto {
+            Button { choosingPhoto = true } label: { Label("Add photo", systemImage: "camera") }
+                .font(.buttonCompact)
+                .foregroundStyle(Color.accent)
+                .frame(minHeight: Size.tapTarget)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add a photo of \(item.name)")
+        } else if context.canEditRoom && ItemPhotos.hasOwnPhoto(item) {
+            HStack(spacing: Space.l) {
+                Button("Change photo") { choosingPhoto = true }
+                    .foregroundStyle(Color.accent)
+                Button("Remove photo", role: .destructive) {
+                    let target = item
+                    Task { await sync.removePhoto(of: target) }
+                }
+                .foregroundStyle(Color.danger)
+            }
+            .font(.buttonCompact)
+            .frame(minHeight: Size.tapTarget)
+            .buttonStyle(.plain)
         }
     }
 

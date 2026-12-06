@@ -109,15 +109,10 @@ enum SortActions {
         return guests * 2 > items.count ? .guest : .host
     }
 
+    /// Deletes a thing, with "Deleted Chair. Undo" at the bottom of the room. It's gone from this
+    /// phone at once, and from the other phone (and its photo from Storage) once the banner has gone.
     static func remove(_ item: Item, sync: SyncEngine) {
-        item.deletedAt = .now
-        sync.save(item)
-    }
-
-    /// Undoes `remove`: deletes are soft, so the thing comes back as it was, for both people.
-    static func restore(_ item: Item, sync: SyncEngine) {
-        item.deletedAt = nil
-        sync.save(item)
+        sync.deleteWithUndo(item)
     }
 
     /// The host can remove anything; the other person only their own things.

@@ -30,6 +30,12 @@ final class SyncEngine {
     var activity: ActivityEvent?
     /// The decision (or suggestion) just made on this phone, for "Marked “Keep”. Undo".
     var lastDecision: DecisionUndo?
+    /// The item just deleted on this phone, while "Deleted Chair. Undo" shows. It's hidden here but
+    /// not yet deleted on the server (or its photo removed): that happens once the banner has gone.
+    var pendingDelete: PendingDelete?
+    /// The name of a room this person was removed from (or that was deleted), for the
+    /// "You no longer have access to this room" message.
+    var lostAccess: String?
     /// Bumped whenever a room photo arrives on disk, so views showing photos redraw.
     private(set) var photoRevision = 0
     /// Item photos downloading from Storage right now, or whose last download failed.
@@ -305,6 +311,114 @@ final class SyncEngine {
         persist()
         // "Here now" on the other phone shows the new name too.
         if let ch = channel { try? await ch.track(PresenceState(userId: userId, name: name)) }
+    }
+
+    // MARK: - Guest and room code (host)
+
+    /// Host: removes the guest. Their membership is deleted on the server, so they can no longer see
+    /// or change the room, and the room gets a new code, so the old code and invite link stop working.
+    func removeGuest(from room: Room) async throws {
+        if let client = Backend.client, room.existsRemotely {
+            if !isSignedIn { await start() }
+            let code: String = try await client.rpc("remove_guest", params: ["p_room": room.id.uuidString])
+                .retry(enabled: false).execute().value
+            room.code = code
+        } else {
+            room.code = RoomCode.make()
+        }
+        room.guestUserId = nil
+        room.guestName = nil
+        room.guestJoinedAt = nil
+        room.invitedAt = nil
+        persist()
+        presentUserIds = presentUserIds.filter { $0 == userId }
+    }
+
+    /// Host: a new room code. The old code and any invite link with it stop working.
+    func newRoomCode(for room: Room) async throws {
+        if let client = Backend.client, room.existsRemotely {
+            if !isSignedIn { await start() }
+            let code: String = try await client.rpc("new_room_code", params: ["p_room": room.id.uuidString])
+                .retry(enabled: false).execute().value
+            room.code = code
+        } else {
+            room.code = RoomCode.make()   // not on the server yet: it's inserted with this one
+        }
+        persist()
+    }
+
+    /// False when the server no longer lets this person see the room (removed, or the room was
+    /// deleted); the room is then forgotten on this phone. nil when it couldn't be checked (offline).
+    @discardableResult
+    func checkAccess(_ roomId: UUID) async -> Bool? {
+        guard let client = Backend.client, isSignedIn, let room = fetch(Room.self, id: roomId), room.existsRemotely,
+              !room.needsUpload || room.role(of: userId) == .guest else { return nil }
+        do {
+            let rows: [IdRow] = try await client.from("rooms").select("id").eq("id", value: roomId.uuidString)
+                .retry(enabled: false).execute().value
+            guard rows.isEmpty, !PendingRoomDeletions.contains(roomId) else { return true }
+            if room.role(of: userId) == .guest { lostAccess = room.name }
+            if openRoomId == roomId { await closeRoom() }
+            FileStore.deleteRoomFolder(roomId)
+            CaptureConsent.forget(roomId)
+            context.delete(room)
+            persist()
+            return false
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - Deleting an item (with Undo)
+
+    /// Hides the item on this phone at once. The delete reaches the server (and its photo leaves
+    /// Storage) only in `commitPendingDelete`, once the Undo banner has gone.
+    func deleteWithUndo(_ item: Item) {
+        commitPendingDelete()
+        item.deletedAt = .now
+        persist()
+        pendingDelete = PendingDelete(itemId: item.id, name: item.name)
+    }
+
+    /// "Undo": the item comes back exactly as it was. Nothing had been sent, so the other phone never lost it.
+    func undoPendingDelete() {
+        guard let pending = pendingDelete else { return }
+        pendingDelete = nil
+        if let item = fetch(Item.self, id: pending.itemId) {
+            item.deletedAt = nil
+            persist()
+        }
+    }
+
+    /// The banner has gone: delete it for good, on both phones.
+    func commitPendingDelete() {
+        guard let pending = pendingDelete else { return }
+        pendingDelete = nil
+        if let item = fetch(Item.self, id: pending.itemId), item.deletedAt != nil { save(item) }
+    }
+
+    // MARK: - Changing an item's photo
+
+    /// A new photo for an item (no location or camera details, at most 600 px). Uploads with the item.
+    func setPhoto(_ image: UIImage, for item: Item) {
+        ItemPhotos.save(image, for: item)
+        save(item)
+    }
+
+    /// Removes an item's photo, here and in Storage, so it shows its icon again on both phones.
+    func removePhoto(of item: Item) async {
+        let hadStored = item.photoUpdatedAt != nil
+        ItemPhotos.removeLocal(item)
+        item.photoPath = nil
+        item.photoUploadPending = false
+        item.photoCachedAt = nil
+        persist()
+        guard hadStored, let client = Backend.client, isSignedIn else {
+            item.photoUpdatedAt = nil
+            persist()
+            return
+        }
+        await removeStoredPhoto(of: item, client: client)
     }
 
     func setLike(_ design: Design, liked: Bool, as role: Role) {
@@ -587,7 +701,7 @@ final class SyncEngine {
         for room in fetchAll(Room.self) where room.role(of: userId) == .host && room.needsUpload {
             for index in 0..<room.photoCount { await uploadPhoto(roomId: room.id, index: index) }
         }
-        for item in fetchAll(Item.self) where item.needsUpload { await upload(item) }
+        for item in fetchAll(Item.self) where item.needsUpload && item.id != pendingDelete?.itemId { await upload(item) }
         // Item photos that never reached Storage (offline, or saved by a build that didn't upload
         // them: the one-time backfill for existing rooms), and photos still to download or remove.
         let settled = fetchAll(Item.self).filter { !$0.needsUpload }
@@ -611,6 +725,8 @@ final class SyncEngine {
         for dto in remote { applyRoom(dto) }
         // Forget rooms that were deleted or that we were removed from, files and all.
         for room in fetchAll(Room.self) where room.existsRemotely && !remoteIds.contains(room.id) && !room.needsUpload {
+            // The guest was removed, or the host deleted the room: say so once.
+            if room.role(of: userId) == .guest { lostAccess = room.name }
             if openRoomId == room.id { await closeRoom() }
             FileStore.deleteRoomFolder(room.id)
             CaptureConsent.forget(room.id)
@@ -649,6 +765,8 @@ final class SyncEngine {
         guard openRoomId != roomId else { return }
         await closeRoom()
         openRoomId = roomId
+        // Removed from this room since the last sync: forget it now rather than show it.
+        if await checkAccess(roomId) == false { return }
         try? await pullContents(of: roomId)
 
         let rid = roomId.uuidString.lowercased()
@@ -711,6 +829,7 @@ final class SyncEngine {
     }
 
     func closeRoom() async {
+        commitPendingDelete()
         channelTasks.forEach { $0.cancel() }
         channelTasks = []
         if let ch = channel, let client = Backend.client {
@@ -748,6 +867,8 @@ final class SyncEngine {
 
     private func applyItem(_ dto: ItemDTO, announce: Bool) {
         guard let room = fetch(Room.self, id: dto.roomId) else { return }
+        // Deleted here a moment ago (Undo still showing): the other phone's copy doesn't bring it back.
+        guard dto.id != pendingDelete?.itemId else { return }
         if let local = fetch(Item.self, id: dto.id) {
             guard !(local.needsUpload && local.updatedAt > dto.updatedAt) else { return }
             let before = ActivityEvent.Before(status: local.status, suggestion: local.suggestion,
@@ -810,6 +931,10 @@ final class SyncEngine {
     /// Records a sync problem and shows it once as a banner. Being offline isn't shown here: the
     /// offline bar already says so, and everything is retried when the phone is back online.
     private func report(_ error: Error) {
+        // Not allowed any more: probably removed from the room. Check, and forget it if so.
+        if let pg = error as? PostgrestError, pg.code == "42501" {
+            Task { try? await pullAllRooms() }
+        }
         let text = SyncError.describe(error)
         lastError = text
         #if DEBUG
@@ -848,6 +973,15 @@ private struct ItemPhotoPatch: Encodable {
     @NullCodable var photoPath: String?
     @NullCodable var photoUpdatedAt: Date?
 }
+
+/// An item deleted on this phone while its Undo banner shows.
+struct PendingDelete: Identifiable, Equatable {
+    let id = UUID()
+    let itemId: UUID
+    let name: String
+}
+
+private struct IdRow: Decodable { let id: UUID }
 
 private struct ArchiveParams: Encodable {
     let pRoom: UUID
@@ -889,6 +1023,7 @@ enum SyncError: LocalizedError {
         let text = "\(error)"
         if text.contains("room_not_found") { return "We couldn’t find that room. Check the code and try again." }
         if text.contains("bad_name") { return "Names can be 1 to 40 characters." }
+        if text.contains("not_host") { return "Only the person who made this room can do that." }
         if text.contains("room_full") { return "Someone else has already joined this room. Ask the person who shared it." }
         if isOffline(error) { return offline }
         if (error as? URLError) != nil { return "Couldn’t reach the sharing server. Changes will sync when it’s back." }

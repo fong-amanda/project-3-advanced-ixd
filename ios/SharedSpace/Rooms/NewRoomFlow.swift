@@ -16,6 +16,7 @@ struct NewRoomFlow: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(SyncEngine.self) private var sync
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var step = 0
     /// Which way the last step change went, for the slide between steps.
@@ -54,8 +55,6 @@ struct NewRoomFlow: View {
     /// A pin being added to the photo by hand, while it's dragged onto the object.
     @State private var placingPin: CGPoint?
     @State private var placingId = UUID()
-    /// The ✕: leave now and finish in the room, or throw the setup away.
-    @State private var showLeave = false
 
     enum SizeRoute { case scan, hand }
     @State private var sortGoal = false
@@ -206,15 +205,19 @@ struct NewRoomFlow: View {
                     }
                 }
                 .plainToolbarBackground()
-                // Leaving is possible from every step. With anything entered, it asks first.
+                // Leaving is possible from every step. With anything entered, it's kept as a draft.
                 ToolbarItem(placement: .confirmationAction) {
                     BackButton(label: "Close", symbol: "xmark") {
-                        if step == 0 && !sortGoal && !planGoal { dismiss() } else { showLeave = true }
+                        if hasEntered { saveDraft() } else { dismiss() }
                     }
                 }
                 .plainToolbarBackground()
             }
             .onAppear { restoreDraft() }
+            // Closing the app part-way keeps what's entered, as a draft (saved again on each close).
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background && hasEntered { writeDraft() }
+            }
             #if DEBUG
             .onAppear {
                 if DemoData.newRoomStep == "photos", step == 0 {
@@ -229,16 +232,22 @@ struct NewRoomFlow: View {
                       extras: photos.isEmpty ? [] : [AddSheetRow(title: "Pin it on this photo", symbol: "mappin.and.ellipse") {
                           // A pin to drag onto the object, then name.
                           placingPin = CGPoint(x: 0.5, y: 0.5)
-                      }]) { image in
+                      }], cameraAlternative: addByHand) { image in
                 // A photo of one object: its sheet opens with the picture in place and a name suggested.
                 editing = DraftEdit(image: image)
             }
             .captureConsent(isAgreed: { agreedToCapture }) { agreedToCapture = true }
-            .sheet(isPresented: $showLeave) { leaveSheet }
             .fullScreenCover(isPresented: $showScan) {
                 // Scanning is its own track: scan, check the room, check the objects, then Review.
                 ScanFlowView(ownerChoices: things == .both ? namedOwnerChoices : [],
-                             progress: (count: Self.scanTrackSteps, current: 4)) { result, room in
+                             progress: (count: Self.scanTrackSteps, current: 4),
+                             onEnterByHand: {
+                                 // Camera off: draw the room and type its size instead.
+                                 measured = true
+                                 forward = true
+                                 sizeRoute = .hand
+                                 withMotion(Motion.screen, reduceMotion: reduceMotion) { manualSize = true; sizeChoiceOpen = false }
+                             }) { result, room in
                     shape = result.shape
                     height = result.heightCm
                     measured = true
@@ -480,9 +489,20 @@ struct NewRoomFlow: View {
                 gallery(withPins: false, editable: true)
             }
         }
-        .photoSourcePicker(isPresented: $showPhotoSources) { image in
+        .photoSourcePicker(isPresented: $showPhotoSources, cameraAlternative: addByHand) { image in
             photos.append(image)
             photoIndex = photos.count - 1
+        }
+    }
+
+    /// With the camera off: on to "Find objects" and type the first one in.
+    private var addByHand: AddSheetRow {
+        AddSheetRow(title: "Add items by hand", symbol: "square.and.pencil") {
+            if current == .photos {
+                forward = true
+                withMotion(Motion.screen, reduceMotion: reduceMotion) { step += 1 }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { editing = DraftEdit() }
         }
     }
 
@@ -780,35 +800,23 @@ struct NewRoomFlow: View {
         }
     }
 
-    /// "Finish later" makes the room from whatever has been entered so far; the rest is added
-    /// from inside the room. Same build as the other confirmation sheets.
-    private var leaveSheet: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            Text("Save as draft?").textRole(.screenTitle).accessibilityAddTraits(.isHeader)
-            Text("It’s kept in Rooms on this phone, to pick up where you left off.").textRole(.body)
-            Button("Save as draft") {
-                showLeave = false
-                saveDraft()
-            }
-            .buttonStyle(.app(.primary))
-            .padding(.top, Space.s)
-            Button("Discard this room") {
-                showLeave = false
-                if let draftId { SetupDrafts.delete(draftId) }
-                dismiss()
-            }
-            .buttonStyle(.app(.neutral))
-        }
-        .padding(Space.page)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .fittedSheet()
+    /// Stores the setup as it stands (no room is made), closes, and says so. Used by "Save as draft",
+    /// the ✕, and closing the app.
+    private func saveDraft() {
+        writeDraft()
+        dismiss()
+        sync.activity = ActivityEvent(text: "Saved as a draft.", symbol: "tray.and.arrow.down", status: nil)
     }
 
-    /// Stores the setup as it stands (no room is made) and closes. A LiDAR scan can't be stored:
-    /// its drawing and size are kept, its furniture is not, and the draft reopens on the size step.
-    private func saveDraft() {
+    /// Something has been entered, so leaving keeps it as a draft.
+    private var hasEntered: Bool { step > 0 || sortGoal || planGoal }
+
+    /// Writes the draft (replacing this setup's earlier one). A LiDAR scan can't be stored: its
+    /// drawing and size are kept, its furniture is not, and the draft reopens on the size step.
+    private func writeDraft() {
         var saved = SetupDraft(shape: shape)
         if let draftId { saved.id = draftId }
+        draftId = saved.id
         var step = current
         var kept = items
         saved.sizeChoiceOpen = sizeChoiceOpen
@@ -837,7 +845,6 @@ struct NewRoomFlow: View {
         var images: [Int: UIImage] = [:]
         for (i, item) in kept.enumerated() { if let image = item.image { images[i] = image } }
         SetupDrafts.save(saved, photos: photos, itemImages: images)
-        dismiss()
     }
 
     private func restoreDraft() {

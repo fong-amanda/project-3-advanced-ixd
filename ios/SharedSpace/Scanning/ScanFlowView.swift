@@ -1,4 +1,5 @@
 import ARKit
+import AVFoundation
 import RoomPlan
 import SwiftUI
 
@@ -25,8 +26,11 @@ struct ScanFlowView: View {
     var ownerChoices: [(owner: Owner, title: String)] = []
     /// Where checking the scan sits in the setup's progress bar (setup only).
     var progress: (count: Int, current: Int)? = nil
+    /// With the camera off: "Enter the size by hand". Runs once this screen has closed.
+    var onEnterByHand: (() -> Void)? = nil
     var onUse: (ScanResult, CapturedRoom) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var camera = CameraAccess.status
     @State private var phase: Phase = .scanning
     @State private var stopRequest = 0
     /// The (i) on the scanning card: what gets detected and what doesn't.
@@ -40,12 +44,39 @@ struct ScanFlowView: View {
 
     var body: some View {
         NavigationStack {
-            content
+            access
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(.hidden, for: .navigationBar)
+        }
+        // Back from Settings with the camera turned on.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            camera = CameraAccess.status
+        }
+    }
+
+    /// The scan needs the camera: ask the first time, and explain (with a way on) when it's off.
+    @ViewBuilder private var access: some View {
+        switch camera {
+        case .authorized:
+            content
+        case .notDetermined:
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .task {
+                    let granted = await AVCaptureDevice.requestAccess(for: .video)
+                    camera = granted ? .authorized : .denied
+                }
+        default:
+            CameraDeniedView(alternative: onEnterByHand.map { enterByHand in
+                AddSheetRow(title: "Enter the size by hand", symbol: "ruler") {
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { enterByHand() }
+                }
+            })
+            .navigationTitle("Scan the room")
         }
     }
 
@@ -150,6 +181,9 @@ private struct ScanReview: View {
     @State private var unticked: Set<UUID> = []
     @State private var owners: [UUID: Owner] = [:]
     @State private var tab: Owner
+    /// "Add photo" for an object the scan didn't photograph.
+    @State private var photoTarget: UUID?
+    @State private var choosingPhoto = false
 
     private enum Editing: Identifiable {
         case found(UUID), added(UUID)
@@ -204,6 +238,13 @@ private struct ScanReview: View {
         }
         .addSheet("Add an object", isPresented: $showAdd, extras: [], asksConsent: false) { image in
             newPhoto = NewPhoto(image: image)
+        }
+        .itemPhotoPicker(isPresented: $choosingPhoto, asksConsent: false) { image in
+            if let id = photoTarget {
+                if let i = result.objects.firstIndex(where: { $0.id == id }) { result.objects[i].photo = image }
+                if let i = result.added.firstIndex(where: { $0.id == id }) { result.added[i].photo = image }
+            }
+            photoTarget = nil
         }
     }
 
@@ -485,6 +526,14 @@ private struct ScanReview: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Shows its photo. You can rename it or remove it.")
+            // No photo from the scan: a small "Add photo" button on the icon, outside the row's button.
+            .overlay(alignment: .leading) {
+                if photo == nil {
+                    Color.clear
+                        .frame(width: Size.thumbnail, height: Size.thumbnail)
+                        .addPhotoBadge(true, name: name) { photoTarget = id; choosingPhoto = true }
+                }
+            }
         }
         .padding(.leading, Space.s)
         .padding(.trailing, Space.l)

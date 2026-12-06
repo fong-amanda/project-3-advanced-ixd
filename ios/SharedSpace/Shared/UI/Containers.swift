@@ -180,7 +180,9 @@ struct AppTag: View {
     var body: some View {
         HStack(spacing: Space.xs) {
             if let icon = symbol ?? defaultSymbol { Image(systemName: icon).accessibilityHidden(true) }
-            Text(text)
+            // One line, always: a tag never breaks a word ("Throw / ing out"). Only when the whole
+            // row is narrower than the tag does the text shrink a little.
+            Text(text).lineLimit(1).minimumScaleFactor(0.7)
         }
         .font(.detailStrong)
         .foregroundStyle(tone.text)
@@ -400,18 +402,18 @@ struct FlowLayout: Layout {
     var spacing: CGFloat = Space.s
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let available = proposal.width ?? .infinity
+        let rows = arrange(width: available, subviews: subviews)
         let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
-        let width = rows.map(\.width).max() ?? 0
-        return CGSize(width: proposal.width ?? width, height: height)
+        let widest = rows.map(\.width).max() ?? 0
+        return CGSize(width: available.isFinite ? available : widest, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var y = bounds.minY
         for row in arrange(width: bounds.width, subviews: subviews) {
             var x = bounds.minX
-            for index in row.indices {
-                let size = subviews[index].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            for (index, size) in zip(row.indices, row.sizes) {
                 subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }
@@ -419,18 +421,26 @@ struct FlowLayout: Layout {
         }
     }
 
-    private struct Row { var indices: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+    private struct Row { var indices: [Int] = []; var sizes: [CGSize] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    /// Each item at its natural (one-line) size; only one wider than the whole row is offered the row's width.
+    private func size(of view: LayoutSubview, width: CGFloat) -> CGSize {
+        let natural = view.sizeThatFits(.unspecified)
+        guard width.isFinite, natural.width > width else { return natural }
+        return view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    }
 
     private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
         var rows: [Row] = [Row()]
         for (i, view) in subviews.enumerated() {
-            let size = view.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
+            let size = size(of: view, width: width)
             let extra = rows[rows.count - 1].indices.isEmpty ? size.width : rows[rows.count - 1].width + spacing + size.width
             if extra > width, !rows[rows.count - 1].indices.isEmpty { rows.append(Row()) }
             var row = rows[rows.count - 1]
             row.width = row.indices.isEmpty ? size.width : row.width + spacing + size.width
             row.height = max(row.height, size.height)
             row.indices.append(i)
+            row.sizes.append(size)
             rows[rows.count - 1] = row
         }
         return rows
@@ -500,6 +510,8 @@ struct RoomCard: View {
     var tint: Tone = .sage
     /// Keeps the top-right corner clear for a ⋯ button laid over the card.
     var reservesMenuCorner = false
+    /// A tag under the name ("Draft").
+    var tag: String? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -515,6 +527,7 @@ struct RoomCard: View {
                         Text(plannedUse).textRole(.secondary)
                             .accessibilityLabel(plannedUse.replacingOccurrences(of: " → ", with: " to "))
                     }
+                    if let tag { AppTag(kind: .neutral, text: tag, symbol: "pencil.line") }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 tile
@@ -623,6 +636,8 @@ struct UndoBanner<Value: Equatable>: ViewModifier {
     var actionTitle = "Undo"
     /// Fades in at the bottom instead of sliding in at the top (lists where nothing should move).
     var calm = false
+    /// Space kept under a bottom banner (for a floating tab bar).
+    var bottomInset: CGFloat = 0
     var action: (Value) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -647,7 +662,7 @@ struct UndoBanner<Value: Equatable>: ViewModifier {
                 .background(Color.surface, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                 .elevation(.floating)
                 .padding(.horizontal, Space.page)
-                .padding(.bottom, calm ? Space.s : 0)
+                .padding(.bottom, calm ? Space.s + bottomInset : 0)
                 .transition(calm ? .opacity : Motion.transition(.move(edge: .top).combined(with: .opacity), reduceMotion: reduceMotion))
                 .accessibilityElement(children: .contain)
                 .task(id: current) {
@@ -670,9 +685,9 @@ struct UndoBanner<Value: Equatable>: ViewModifier {
 }
 
 extension View {
-    func undoBanner<V: Equatable>(_ value: Binding<V?>, text: String, calm: Bool = false,
+    func undoBanner<V: Equatable>(_ value: Binding<V?>, text: String, calm: Bool = false, bottomInset: CGFloat = 0,
                                   action: @escaping (V) -> Void) -> some View {
-        modifier(UndoBanner(value: value, text: text, calm: calm, action: action))
+        modifier(UndoBanner(value: value, text: text, calm: calm, bottomInset: bottomInset, action: action))
     }
 }
 
