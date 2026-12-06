@@ -250,6 +250,7 @@
 				B8F64E7ADBE0EC705CD565E7 /* RoomOverviewView.swift */,
 				8CEDAC17AE600B78EE388D6D /* RoomSession.swift */,
 				7B18B92C4FB0A567C83B6297 /* RoomSettingsSheet.swift */,
+				686BD7CA75D6C9A5E5FC7F77 /* .claude */,
 			);
 			path = Rooms;
 			sourceTree = "<group>";
@@ -287,6 +288,13 @@
 			path = Models;
 			sourceTree = "<group>";
 		};
+		686BD7CA75D6C9A5E5FC7F77 /* .claude */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = .claude;
+			sourceTree = "<group>";
+		};
 		7813327140669B890CAEDDB0 /* Redesign */ = {
 			isa = PBXGroup;
 			children = (
@@ -313,6 +321,13 @@
 				0F72A36DF440057FC594EBB6 /* FileStore.swift */,
 			);
 			path = Storage;
+			sourceTree = "<group>";
+		};
+		81D818D282663825A4840D4F /* .claude */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = .claude;
 			sourceTree = "<group>";
 		};
 		947B2505B0695E8E1788ED42 /* UITests */ = {
@@ -349,6 +364,7 @@
 		AE381F104A81EC6E7DD0E9AB /* SharedSpace */ = {
 			isa = PBXGroup;
 			children = (
+				81D818D282663825A4840D4F /* .claude */,
 				052C9A5187D76049F167B894 /* App */,
 				7813327140669B890CAEDDB0 /* Redesign */,
 				2DC8E1829DFD6FA9C661CE2A /* Resources */,
@@ -684,7 +700,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -770,7 +786,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
