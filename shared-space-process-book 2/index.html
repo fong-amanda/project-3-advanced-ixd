@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared Space Process Book</title>
+<meta name="description" content="Process book for Shared Space, Advanced Interaction Design, Fall 2026.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<button class="side-show" id="sideShow" type="button" aria-controls="idx" aria-expanded="true"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 4.5v15M13.5 10l2 2-2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Menu</button>
+<div class="shell">
+  <aside class="side" aria-label="Sections">
+    <a class="mark" href="#top">
+      <svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="6" width="16" height="16" rx="4" fill="#7A6352"/><rect x="10" y="2" width="16" height="16" rx="4" fill="#4E6B53" opacity=".9"/></svg>
+      <span>Shared Space</span>
+    </a>
+    <button class="side-toggle" id="sideHide" type="button" aria-controls="idx" aria-expanded="true" title="Hide menu"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 4.5v15M15.5 10l-2 2 2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="sr">Hide menu</span></button>
+    <nav><ol class="idx" id="idx"></ol></nav>
+    <div class="side-foot">
+      <a class="doclink" id="sideDoc" href="#" target="_blank" rel="noopener">Working doc <span aria-hidden="true">↗</span></a>
+      <a class="pdflink" href="https://drive.google.com/file/d/1o9EhKxZtjlrcrN01EKJnaesTdOZX0ONu/view?usp=sharing" target="_blank" rel="noopener">View as PDF <span aria-hidden="true">↗</span></a>
+      <div class="meter" aria-hidden="true"><i id="meter"></i></div>
+      <small id="meterTxt">0% read</small>
+    </div>
+  </aside>
+
+  <main id="main">
+    <header class="hero" id="top" tabindex="-1">
+      <div class="crumb" data-o="course"></div>
+      <h1 data-o="title"></h1>
+      <p class="lede" data-o="lede"></p>
+      <div class="cta">
+        <a class="btn p" href="#video">▶ Watch the demo</a>
+        <a class="btn n" id="tfLink" href="#" target="_blank" rel="noopener">Try the beta</a>
+        <a class="btn n" id="repoLink" href="#" target="_blank" rel="noopener">Code on GitHub</a>
+      </div>
+      <a class="docbanner" id="docBanner" href="#" target="_blank" rel="noopener">
+        <span class="docicon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M6 3h8l4 4v14H6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 3v4h4M9 12h6M9 16h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+        <span><b>Read the full working doc</b><small>Every section, table and source, in Google Docs</small></span>
+        <span class="arrow" aria-hidden="true">↗</span>
+      </a>
+      <figure class="herovis" id="heroVis">
+        <div class="stage3">
+          <div class="phone3 tilt-l"><img src="assets/hero-goal.webp" alt="New room screen: What do you want to do? Sort objects and Plan the room are both selected"></div>
+          <div class="phone3 mid"><img src="assets/hero-details.webp" alt="New room details: room name, your name, what the room is now and what it is becoming"></div>
+          <div class="phone3 tilt-r"><img src="assets/hero-decide.webp" alt="Television item sheet: What happens to it? with Keep here, Send to me, Donate or sell, Throw out and Not sure, and who it belongs to"></div>
+        </div>
+        <figcaption><span><b>Pick a goal</b>Sort, plan, or both</span><span><b>Set up the room</b>What it is now and what it becomes</span><span><b>Decide on each thing</b>Five choices and who it belongs to</span></figcaption>
+      </figure>
+      <dl class="meta">
+        <div><dt>Team</dt><dd data-o="team"></dd></div>
+        <div><dt>Timeline</dt><dd data-o="timeline"></dd></div>
+        <div><dt>Platform</dt><dd data-o="platform"></dd></div>
+        <div><dt>Built with</dt><dd data-o="built"></dd></div>
+      </dl>
+      <div class="stats" id="stats"></div>
+    </header>
+
+    <div id="sections"><p class="loading">Loading the process book…</p></div>
+
+    <footer class="pgfoot" id="closing"></footer>
+  </main>
+</div>
+
+<script src="vendor/marked.min.js"></script>
+<a class="totop" id="toTop" href="#top" aria-label="Back to top"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Top</span></a>
+<script src="widgets.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

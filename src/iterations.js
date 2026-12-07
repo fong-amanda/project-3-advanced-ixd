@@ -43,6 +43,11 @@ export const team = {
         description: "November 16, 2026 - P3.4: (GROUP) Prototype v2 & Ethical Audit",
         href: "/designsystem.html",
       },
+      {
+        title: "Process Book",
+        description: "December 6, 2026 - Shared Space process book",
+        href: "/processbook/index.html",
+      },
     ],
   };
 
